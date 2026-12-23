@@ -32,6 +32,7 @@
 			"description": "Internal prefix used for field naming during rendering."
 		},
 		"value": {
+			"type": [ "string", "number", "integer", "boolean", "array", "object", "null" ],
 			"description": "Current field value. Type varies by field type."
 		},
 		"id": {
@@ -47,7 +48,7 @@
 			"description": "Internal field name used during form processing."
 		},
 		"allow_in_bindings": {
-			"type": "boolean",
+			"type": [ "boolean", "integer" ],
 			"description": "Whether the field value can be used in block bindings."
 		},
 		"fieldInternalProperties": {

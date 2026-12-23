@@ -24,12 +24,21 @@ class Test_API_Template extends BaseTestCase {
 	private $post_id;
 
 	/**
+	 * Original enable_shortcode setting.
+	 *
+	 * @var bool
+	 */
+	private $original_enable_shortcode;
+
+	/**
 	 * Set up test fixtures.
 	 */
 	public function set_up() {
 		parent::set_up();
 
 		$this->ensure_field_type_filters();
+		$this->original_enable_shortcode = acf_get_setting( 'enable_shortcode' );
+		acf_update_setting( 'enable_shortcode', true );
 
 		$this->post_id = wp_insert_post(
 			array(
@@ -90,6 +99,33 @@ class Test_API_Template extends BaseTestCase {
 							),
 						),
 					),
+					array(
+						'key'   => 'field_tmpl_shortcode_local',
+						'name'  => 'tmpl_shortcode_local',
+						'label' => 'Local Shortcode Text',
+						'type'  => 'text',
+					),
+					array(
+						'key'               => 'field_tmpl_shortcode_allowed',
+						'name'              => 'tmpl_shortcode_allowed',
+						'label'             => 'Allowed Shortcode Text',
+						'type'              => 'text',
+						'allow_in_bindings' => true,
+					),
+					array(
+						'key'               => 'field_tmpl_password',
+						'name'              => 'tmpl_password',
+						'label'             => 'Password',
+						'type'              => 'password',
+						'allow_in_bindings' => true,
+					),
+					array(
+						'key'               => 'field_tmpl_shortcode_blocked',
+						'name'              => 'tmpl_shortcode_blocked',
+						'label'             => 'Blocked Shortcode Text',
+						'type'              => 'text',
+						'allow_in_bindings' => false,
+					),
 				),
 				'location' => array(),
 			)
@@ -103,6 +139,7 @@ class Test_API_Template extends BaseTestCase {
 	 * Clean up test data.
 	 */
 	public function tear_down() {
+		acf_update_setting( 'enable_shortcode', $this->original_enable_shortcode );
 		acf_get_store( 'values' )->reset();
 		acf()->loop->loops = array();
 		parent::tear_down();
@@ -673,6 +710,208 @@ class Test_API_Template extends BaseTestCase {
 
 		$this->assertSame( 'post value', get_field( 'tmpl_text', $this->post_id ) );
 		$this->assertSame( 'option value', get_field( 'tmpl_text', 'options' ) );
+	}
+
+	// =========================================================================
+	// ACF shortcode
+	// =========================================================================
+
+	/**
+	 * Test local fields without allow_in_bindings are blocked for Options.
+	 */
+	public function test_shortcode_blocks_local_field_without_allow_in_bindings_for_options() {
+		update_field( 'field_tmpl_shortcode_local', 'local option marker', 'options' );
+		acf_get_store( 'values' )->reset();
+
+		$this->assertSame( '', do_shortcode( '[acf field="field_tmpl_shortcode_local" post_id="options"]' ) );
+
+		$admin_id = wp_insert_user(
+			array(
+				'user_login' => 'tmpl_shortcode_admin_' . uniqid(),
+				'user_pass'  => 'password',
+				'user_email' => uniqid() . '@example.com',
+				'role'       => 'administrator',
+			)
+		);
+
+		try {
+			wp_set_current_user( $admin_id );
+
+			$message = do_shortcode( '[acf field="field_tmpl_shortcode_local" post_id="options"]' );
+			$this->assertStringContainsString( 'Allow Access to Value in Editor UI', $message );
+			$this->assertStringContainsString( 'allow_in_bindings', $message );
+		} finally {
+			wp_set_current_user( 0 );
+			wp_delete_user( $admin_id );
+		}
+	}
+
+	/**
+	 * Test persisted legacy fields without allow_in_bindings remain compatible.
+	 */
+	public function test_shortcode_allows_persisted_legacy_field_without_allow_in_bindings_for_options() {
+		$field_key  = 'field_tmpl_shortcode_legacy_' . uniqid();
+		$field_name = 'tmpl_shortcode_legacy_' . uniqid();
+		$field_id   = wp_insert_post(
+			array(
+				'post_type'    => 'acf-field',
+				'post_title'   => 'Legacy Shortcode Text',
+				'post_name'    => $field_key,
+				'post_excerpt' => $field_name,
+				'post_status'  => 'publish',
+				'post_content' => maybe_serialize( array( 'type' => 'text' ) ),
+			)
+		);
+
+		try {
+			$field = acf_get_field( $field_id );
+			$this->assertGreaterThan( 0, $field['ID'] );
+			$this->assertArrayNotHasKey( 'allow_in_bindings', $field );
+
+			update_field( $field_key, 'legacy option marker', 'options' );
+			acf_get_store( 'values' )->reset();
+
+			$this->assertSame( 'legacy option marker', do_shortcode( sprintf( '[acf field="%s" post_id="options"]', $field_key ) ) );
+		} finally {
+			wp_delete_post( $field_id, true );
+		}
+	}
+
+	/**
+	 * Test fields explicitly allowed in bindings are available for Options.
+	 */
+	public function test_shortcode_allows_field_with_allow_in_bindings_true_for_options() {
+		update_field( 'field_tmpl_shortcode_allowed', 'allowed option marker', 'options' );
+		acf_get_store( 'values' )->reset();
+
+		$this->assertSame( 'allowed option marker', do_shortcode( '[acf field="field_tmpl_shortcode_allowed" post_id="options"]' ) );
+	}
+
+	/**
+	 * Test fields explicitly disallowed in bindings are blocked for Options.
+	 */
+	public function test_shortcode_blocks_field_with_allow_in_bindings_false_for_options() {
+		update_field( 'field_tmpl_shortcode_blocked', 'blocked option marker', 'options' );
+		acf_get_store( 'values' )->reset();
+
+		$this->assertSame( '', do_shortcode( '[acf field="field_tmpl_shortcode_blocked" post_id="options"]' ) );
+	}
+
+	/**
+	 * Test terms in taxonomies that aren't publicly viewable are blocked.
+	 */
+	public function test_shortcode_blocks_term_in_non_public_taxonomy() {
+		register_taxonomy( 'tmpl_private_tax', 'post', array( 'public' => false ) );
+		$this->cache_term( 9001, 'tmpl_private_tax' );
+
+		try {
+			$this->assertSame( '', $this->do_shortcode_with_stored_value( 'term_9001', 'field_tmpl_shortcode_allowed' ) );
+		} finally {
+			unregister_taxonomy( 'tmpl_private_tax' );
+		}
+	}
+
+	/**
+	 * Test terms in public taxonomies are still available.
+	 */
+	public function test_shortcode_allows_term_in_public_taxonomy() {
+		$this->cache_term( 9002, 'category' );
+
+		$this->assertSame( 'stored marker', $this->do_shortcode_with_stored_value( 'term_9002', 'field_tmpl_shortcode_allowed' ) );
+	}
+
+	/**
+	 * Test comment fields need allow_in_bindings set to true, not just unset.
+	 */
+	public function test_shortcode_blocks_legacy_field_on_comment() {
+		$field_key = 'field_tmpl_shortcode_legacy_' . uniqid();
+		$field_id  = wp_insert_post(
+			array(
+				'post_type'    => 'acf-field',
+				'post_title'   => 'Legacy Comment Text',
+				'post_name'    => $field_key,
+				'post_excerpt' => 'tmpl_comment_legacy_' . uniqid(),
+				'post_status'  => 'publish',
+				'post_content' => maybe_serialize( array( 'type' => 'text' ) ),
+			)
+		);
+
+		try {
+			$this->assertSame( '', $this->do_shortcode_with_stored_value( 'comment_1', $field_key ) );
+		} finally {
+			wp_delete_post( $field_id, true );
+		}
+	}
+
+	/**
+	 * Test comment fields with allow_in_bindings set to true are still available.
+	 */
+	public function test_shortcode_allows_field_with_allow_in_bindings_true_on_comment() {
+		$this->assertSame( 'stored marker', $this->do_shortcode_with_stored_value( 'comment_1', 'field_tmpl_shortcode_allowed' ) );
+	}
+
+	/**
+	 * Test WooCommerce order fields are blocked.
+	 */
+	public function test_shortcode_blocks_woo_order() {
+		$this->assertSame( '', $this->do_shortcode_with_stored_value( 'woo_order_123', 'field_tmpl_shortcode_allowed' ) );
+	}
+
+	/**
+	 * Puts a term in the object cache, as the test database can't load terms.
+	 *
+	 * @param int    $term_id  The term ID.
+	 * @param string $taxonomy The taxonomy.
+	 */
+	private function cache_term( $term_id, $taxonomy ) {
+		wp_cache_set(
+			$term_id,
+			(object) array(
+				'term_id'          => $term_id,
+				'name'             => 'Term',
+				'slug'             => 'term-' . $term_id,
+				'term_group'       => 0,
+				'term_taxonomy_id' => $term_id,
+				'taxonomy'         => $taxonomy,
+				'description'      => '',
+				'parent'           => 0,
+				'count'            => 0,
+				'filter'           => 'raw',
+			),
+			'terms'
+		);
+	}
+
+	/**
+	 * Runs the shortcode for a field whose value is stored on an object the test database can't hold.
+	 *
+	 * @param string $post_id   The object to read from.
+	 * @param string $field_key The field key, also returned as the stored reference.
+	 * @return string The shortcode output.
+	 */
+	private function do_shortcode_with_stored_value( $post_id, $field_key ) {
+		$value     = static fn() => 'stored marker';
+		$reference = static fn() => $field_key;
+		add_filter( 'acf/pre_load_value', $value );
+		add_filter( 'acf/pre_load_reference', $reference );
+		acf_get_store( 'values' )->reset();
+
+		try {
+			return do_shortcode( sprintf( '[acf field="%s" post_id="%s"]', $field_key, $post_id ) );
+		} finally {
+			remove_filter( 'acf/pre_load_value', $value );
+			remove_filter( 'acf/pre_load_reference', $reference );
+		}
+	}
+
+	/**
+	 * Test password fields are never output by the shortcode.
+	 */
+	public function test_shortcode_blocks_password_field() {
+		update_field( 'field_tmpl_password', 'secret marker', $this->post_id );
+		acf_get_store( 'values' )->reset();
+
+		$this->assertStringNotContainsString( 'secret marker', do_shortcode( '[acf field="field_tmpl_password" post_id="' . $this->post_id . '"]' ) );
 	}
 
 	// =========================================================================

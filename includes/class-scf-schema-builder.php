@@ -98,6 +98,7 @@ if ( ! class_exists( 'SCF_Schema_Builder' ) ) :
 				$ref           = $schema['$ref'];
 				$resolved      = null;
 				$ref_signature = null;
+				$ref_root      = $root_schema;
 
 				// Internal ref: #/definitions/path/to/def
 				if ( preg_match( '~^#/definitions/(.+)$~', $ref, $matches ) ) {
@@ -130,6 +131,7 @@ if ( ! class_exists( 'SCF_Schema_Builder' ) ) :
 						$external_schema  = json_decode( $external_content, true );
 
 						if ( is_array( $external_schema ) ) {
+							$ref_root = $external_schema;
 							$resolved = $external_schema['definitions'] ?? array();
 							foreach ( explode( '/', $def_path ) as $part ) {
 								$resolved = $resolved[ $part ] ?? null;
@@ -146,7 +148,7 @@ if ( ! class_exists( 'SCF_Schema_Builder' ) ) :
 					if ( null !== $ref_signature ) {
 						$next_visited   = $visited;
 						$next_visited[] = $ref_signature;
-						return array_merge( $this->resolve_refs( $resolved, $root_schema, $base_path, $depth + 1, $next_visited ), $schema );
+						return array_merge( $this->resolve_refs( $resolved, $ref_root, $base_path, $depth + 1, $next_visited ), $schema );
 					}
 
 					return array_merge( $this->resolve_refs( $resolved, $root_schema, $base_path, $depth, $visited ), $schema );

@@ -342,9 +342,10 @@ class Test_Blocks_Render extends BaseTestCase {
 
 		$this->register_block(
 			array(
-				'name'            => 'preview-cache-block',
-				'title'           => 'Preview Cache Block',
-				'render_callback' => function ( $block, $content, $is_preview ) use ( &$captured_preview ) {
+				'name'              => 'preview-cache-block',
+				'title'             => 'Preview Cache Block',
+				'acf_block_version' => 1, // Version 3 blocks also cache their form.
+				'render_callback'   => function ( $block, $content, $is_preview ) use ( &$captured_preview ) {
 					$captured_preview = $is_preview;
 					echo 'PREVIEW-HTML';
 				},
@@ -403,6 +404,46 @@ class Test_Blocks_Render extends BaseTestCase {
 
 		$this->assertStringContainsString( '<div class="acf-innerblocks-container"><p>Inner content</p></div>', $html );
 		$this->assertStringNotContainsString( '<InnerBlocks', $html );
+	}
+
+	/**
+	 * Test that v3 blocks with render_preview disabled skip the template in
+	 * the editor but still render it on the front end.
+	 */
+	public function test_v3_render_preview_false_skips_template_in_editor() {
+		$template = $this->make_template( '<div class="no-preview-block">Rendered</div>' );
+
+		$this->register_block(
+			array(
+				'name'              => 'v3-no-preview',
+				'title'             => 'V3 No Preview',
+				'acf_block_version' => 3,
+				'render_template'   => $template,
+				'render_preview'    => false,
+			)
+		);
+
+		$attributes = array(
+			'id'   => 'block_v3nopreview',
+			'name' => 'acf/v3-no-preview',
+			'data' => array(),
+			'mode' => 'preview',
+		);
+
+		$this->meta_block_ids[] = $attributes['id'];
+		acf_set_data( 'acf_doing_block_preview', true );
+
+		$editor_html = acf_rendered_block( $attributes, '', true, 0 );
+
+		$this->assertStringNotContainsString( 'no-preview-block', $editor_html );
+		$this->assertFalse( acf_get_data( 'acf_doing_block_preview' ) );
+
+		acf_get_store( 'block-cache' )->reset();
+		acf_get_store( 'values' )->reset();
+
+		$front_end_html = acf_rendered_block( $attributes, '', false, 0 );
+
+		$this->assertStringContainsString( '<div class="no-preview-block">Rendered</div>', $front_end_html );
 	}
 
 	/**

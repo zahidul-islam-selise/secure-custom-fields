@@ -40,6 +40,7 @@ import {
 	lockPostSavingByName,
 	unlockPostSavingByName,
 } from '../utils/post-locking';
+import { getContentEditableText } from '../utils/content-editable';
 
 /**
  * InspectorBlockFormContainer
@@ -92,6 +93,25 @@ const useBlockEditorInspectorSidebarOpen = () => {
 
 	return isOpen;
 };
+
+/**
+ * Whether the editor should skip rendering the block's template as a preview.
+ *
+ * Blocks opt out with `"renderPreview": false`. Blocks that only offered edit
+ * mode (`"mode": "edit"` with `"supports": { "mode": false }`) also skip the
+ * preview unless they set `"renderPreview": true`.
+ *
+ * @param {Object} blockType The block type configuration.
+ * @return {boolean} True when the preview should be skipped.
+ */
+function shouldSkipBlockPreview( blockType ) {
+	return (
+		blockType.render_preview !== true &&
+		( blockType.render_preview === false ||
+			( blockType.mode === 'edit' &&
+				blockType.supports?.mode === false ) )
+	);
+}
 
 /**
  * Converts serialized Google Map field values from JSON strings back into
@@ -188,6 +208,9 @@ export const BlockEdit = ( props ) => {
 		() => preloadedData?.form ?? ''
 	);
 	const [ blockPreviewHtml, setBlockPreviewHtml ] = useState( () => {
+		if ( shouldSkipBlockPreview( blockType ) ) {
+			return 'acf-block-preview-no-html';
+		}
 		if ( preloadedData?.html ) {
 			return acf.applyFilters(
 				'blocks/preview/render',
@@ -237,6 +260,7 @@ export const BlockEdit = ( props ) => {
 	] = useState( '' );
 	const blockEditorInspectorSidebarOpen =
 		useBlockEditorInspectorSidebarOpen();
+	const [ mountPortal, setMountPortal ] = useState( false );
 
 	const acfFormRef = useRef( null );
 	const previewRef = useRef( null );
@@ -300,6 +324,9 @@ export const BlockEdit = ( props ) => {
 
 		// Prepare query options
 		const queryOptions = { preview: true, form: true, validate: true };
+		if ( shouldSkipBlockPreview( blockType ) ) {
+			delete queryOptions.preview;
+		}
 		if ( ! blockFormHtml ) {
 			queryOptions.validate = false;
 		}
@@ -489,7 +516,7 @@ export const BlockEdit = ( props ) => {
 			setBlockFormHtml( data.form );
 		}
 
-		if ( data.html ) {
+		if ( data.html && ! shouldSkipBlockPreview( blockType ) ) {
 			setBlockPreviewHtml(
 				acf.applyFilters( 'blocks/preview/render', data.html, true )
 			);
@@ -723,6 +750,8 @@ export const BlockEdit = ( props ) => {
 				freezeInlineToolbarDuringReRender
 			}
 			isFetchingBlock={ isFetchingBlock }
+			mountPortal={ mountPortal }
+			setMountPortal={ setMountPortal }
 		/>
 	);
 };
@@ -769,6 +798,8 @@ function BlockEditInner( props ) {
 		blockEditorInspectorSidebarOpen,
 		freezeInlineToolbarDuringReRender,
 		isFetchingBlock,
+		mountPortal,
+		setMountPortal,
 	} = props;
 
 	const { clientId } = useBlockEditContext();
@@ -776,7 +807,6 @@ function BlockEditInner( props ) {
 	const [ blockFormModalOpen, setBlockFormModalOpen ] = useState( false );
 	const modalFormContainerRef = useRef();
 	const [ currentFormContainer, setCurrentFormContainer ] = useState();
-	const [ canRenderForm, setCanRenderForm ] = useState( false );
 	const [ shouldShowModalDoneFallback, setShouldShowModalDoneFallback ] =
 		useState( false );
 	const [ invisibleBlockFormContainer, setInvisibleBlockFormContainer ] =
@@ -920,10 +950,10 @@ function BlockEditInner( props ) {
 
 	useEffect( () => {
 		if ( isSelected && inspectorControlsRef?.current ) {
-			setCanRenderForm( true );
+			setMountPortal( true );
 		} else if ( isSelected && ! inspectorControlsRef?.current ) {
 			setTimeout( () => {
-				setCanRenderForm( true );
+				setMountPortal( true );
 			}, 1 );
 		}
 	}, [ isSelected, inspectorControlsRef, inspectorControlsRef.current ] );
@@ -1025,7 +1055,7 @@ function BlockEditInner( props ) {
 						const fieldSlug = element.attributes.getNamedItem(
 							'data-acf-inline-contenteditable-field-slug'
 						).value;
-						let content = element.innerHTML.trim();
+						let content = getContentEditableText( element );
 						if ( ! content ) content = '';
 						updateFieldValueFromContentEditable(
 							content,
@@ -1051,7 +1081,7 @@ function BlockEditInner( props ) {
 						const fieldSlug = element.attributes.getNamedItem(
 							'data-acf-inline-contenteditable-field-slug'
 						).value;
-						let content = element.innerHTML.trim();
+						let content = getContentEditableText( element );
 
 						// Handle empty content - remove empty BR tags
 						if (
@@ -1091,6 +1121,9 @@ function BlockEditInner( props ) {
 
 	// Callback when a new inline editing element is selected
 	const handleNewInlineEditingElementSelected = ( uid ) => {
+		// Mount the block form now, so the first click on an inline editable
+		// element opens its fields instead of waiting for the block selection.
+		setMountPortal( true );
 		setTimeout( () => {
 			setCurrentInlineEditingElementUid( uid );
 			const element = previewRef?.current.querySelector(
@@ -1199,8 +1232,11 @@ function BlockEditInner( props ) {
 								} }
 								icon="edit"
 							>
-								{ blockType?.expanded_editor_button_text ||
-									acf.__( 'Open Expanded Editor' ) }
+								{ blockType?.expanded_editor_button_text
+									? acf.decode(
+											blockType.expanded_editor_button_text
+									  )
+									: acf.__( 'Open Expanded Editor' ) }
 							</Button>
 						</PanelBody>
 					) }
@@ -1212,7 +1248,7 @@ function BlockEditInner( props ) {
 
 			{ /* Render form via portal when container is available */ }
 			{ portalTarget &&
-				canRenderForm &&
+				mountPortal &&
 				createPortal(
 					<>
 						<BlockForm
@@ -1439,6 +1475,9 @@ function BlockEditInner( props ) {
 									blockType?.title || acf.__( 'ACF Block' )
 								}
 								setBlockFormModalOpen={ setBlockFormModalOpen }
+								buttonText={
+									blockType?.placeholder_button_text
+								}
 								error={ error }
 							/>
 						) }
@@ -1447,6 +1486,8 @@ function BlockEditInner( props ) {
 							<BlockPlaceholder
 								setBlockFormModalOpen={ setBlockFormModalOpen }
 								blockLabel={ blockType.title }
+								blockIcon={ blockType.icon }
+								buttonText={ blockType.placeholder_button_text }
 							/>
 						) : null }
 
@@ -1467,7 +1508,8 @@ function BlockEditInner( props ) {
 								updateFieldValueFromContentEditable,
 								handleNewContentEditableElementSelected,
 								blockFieldInfo,
-								$
+								$,
+								blockType
 							) }
 					</ErrorBoundary>
 				</BlockPreview>

@@ -7,6 +7,9 @@
 
 use WorDBless\BaseTestCase;
 
+// Load the field type before WorDBless snapshots the hook state.
+acf_include( 'includes/fields/class-acf-field-user.php' );
+
 /**
  * Class Test_Ajax_Query_Users_Results
  *
@@ -233,6 +236,120 @@ class Test_Ajax_Query_Users_Results extends BaseTestCase {
 	}
 
 	/**
+	 * Test that a user field's acf/fields/user/query filter is applied when the
+	 * query reaches the acf/ajax/query_users handler directly.
+	 */
+	public function test_field_query_filter_applied_on_direct_handler() {
+		acf_add_local_field_group(
+			array(
+				'key'      => $this->group_key,
+				'title'    => 'QU Results Group',
+				'fields'   => array(
+					array(
+						'key'   => 'field_test_qu_results_team_user',
+						'name'  => 'qu_results_team_user',
+						'label' => 'QU Results Team User',
+						'type'  => 'user',
+						'role'  => '',
+					),
+				),
+				'location' => array(),
+			)
+		);
+
+		add_filter(
+			'acf/fields/user/query',
+			function ( $args ) {
+				$args['meta_key']   = 'team'; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				$args['meta_value'] = 'blue'; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+				return $args;
+			}
+		);
+
+		$captured_vars = null;
+		add_filter(
+			'users_pre_query',
+			function ( $results, $query ) use ( &$captured_vars ) {
+				$captured_vars      = $query->query_vars;
+				$query->total_users = 1;
+				return array( $this->editor_user_id );
+			},
+			10,
+			2
+		);
+
+		wp_set_current_user( $this->subscriber_user_id );
+
+		$ajax = new ACF_Ajax_Query_Users();
+		$ajax->get_response(
+			array(
+				'field_key' => 'field_test_qu_results_team_user',
+				'search'    => 'edna',
+			)
+		);
+
+		$this->assertSame( 'team', $captured_vars['meta_key'], 'The field query filter should apply on the generic handler' );
+		$this->assertSame( 'blue', $captured_vars['meta_value'] );
+	}
+
+	/**
+	 * Test that the conditional logic lookup in the field group editor is not
+	 * narrowed by the field's acf/fields/user/query filter.
+	 */
+	public function test_field_query_filter_skipped_for_conditional_logic_lookup() {
+		acf_add_local_field_group(
+			array(
+				'key'      => $this->group_key,
+				'title'    => 'QU Results Group',
+				'fields'   => array(
+					array(
+						'key'   => 'field_test_qu_results_team_user',
+						'name'  => 'qu_results_team_user',
+						'label' => 'QU Results Team User',
+						'type'  => 'user',
+						'role'  => '',
+					),
+				),
+				'location' => array(),
+			)
+		);
+
+		add_filter(
+			'acf/fields/user/query',
+			function ( $args ) {
+				$args['meta_key']   = 'team'; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				$args['meta_value'] = 'blue'; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+				return $args;
+			}
+		);
+
+		$captured_vars = null;
+		add_filter(
+			'users_pre_query',
+			function ( $results, $query ) use ( &$captured_vars ) {
+				$captured_vars      = $query->query_vars;
+				$query->total_users = 1;
+				return array( $this->editor_user_id );
+			},
+			10,
+			2
+		);
+
+		wp_set_current_user( $this->admin_user_id );
+
+		$ajax = new ACF_Ajax_Query_Users();
+		$ajax->get_response(
+			array(
+				'field_key'         => 'field_test_qu_results_team_user',
+				'search'            => 'edna',
+				'conditional_logic' => true,
+			)
+		);
+
+		$this->assertEmpty( $captured_vars['meta_key'], 'The conditional logic lookup should list all users' );
+	}
+
+	/**
 	 * Test that a single role restriction returns flat results without searching.
 	 */
 	public function test_single_role_restriction_returns_flat_results() {
@@ -312,6 +429,42 @@ class Test_Ajax_Query_Users_Results extends BaseTestCase {
 		$this->assertSame( 5, $captured_vars['number'] );
 		$this->assertSame( 10, $captured_vars['offset'], 'Offset should be per_page * (page - 1)' );
 		$this->assertSame( '*edna*', $captured_vars['search'] );
+	}
+
+	/**
+	 * Test that requested pagination is kept within bounds.
+	 */
+	public function test_pagination_args_are_bounded() {
+		$captured_vars = null;
+		add_filter(
+			'users_pre_query',
+			function ( $results, $query ) use ( &$captured_vars ) {
+				$captured_vars      = $query->query_vars;
+				$query->total_users = 0;
+				return array();
+			},
+			10,
+			2
+		);
+
+		$cases = array(
+			array( 0, -1, 20, 0 ),
+			array( -2, 100000, 100, 0 ),
+			array( 2, '5junk', 20, 20 ),
+		);
+		foreach ( $cases as list( $page, $per_page, $number, $offset ) ) {
+			$ajax = new ACF_Ajax_Query_Users();
+			$ajax->get_response(
+				array(
+					'search'   => 'edna',
+					'page'     => $page,
+					'per_page' => $per_page,
+				)
+			);
+
+			$this->assertSame( $number, $captured_vars['number'], "per_page $per_page" );
+			$this->assertSame( $offset, $captured_vars['offset'], "page $page" );
+		}
 	}
 
 	/**

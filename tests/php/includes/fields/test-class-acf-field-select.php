@@ -298,6 +298,54 @@ class Test_ACF_Field_Select extends Abstract_ACF_Field_Test {
 	}
 
 	/**
+	 * Test created options print their stored value once encoded.
+	 */
+	public function test_render_field_created_options_keep_their_value() {
+		$field = $this->get_field(
+			array(
+				'id'             => 'acf-field_select_test',
+				'class'          => '',
+				'name'           => 'acf[field_select_test]',
+				'ui'             => 1,
+				'multiple'       => 1,
+				'create_options' => 1,
+				'value'          => array( 'Fish & Chips' ),
+			)
+		);
+
+		ob_start();
+		$this->field_instance->render_field( $field );
+		$html = ob_get_clean();
+
+		$this->assertStringContainsString( '<option value="Fish &amp; Chips" selected="selected"', $html );
+	}
+
+	/**
+	 * Clean up after each test.
+	 */
+	public function tear_down() {
+		wp_set_current_user( 0 );
+		parent::tear_down();
+	}
+
+	/**
+	 * Logs in an administrator, who has the SCF capability.
+	 *
+	 * @return void
+	 */
+	private function set_admin_user() {
+		wp_set_current_user(
+			wp_insert_user(
+				array(
+					'user_login' => 'select-admin-' . wp_generate_password( 6, false ),
+					'user_pass'  => 'password',
+					'role'       => 'administrator',
+				)
+			)
+		);
+	}
+
+	/**
 	 * Get a persisted select field for append_user_choices_to_field tests.
 	 *
 	 * @param array $overrides Optional field configuration overrides.
@@ -337,6 +385,7 @@ class Test_ACF_Field_Select extends Abstract_ACF_Field_Test {
 	 * Test append_user_choices_to_field appends new sanitized choices and saves the field.
 	 */
 	public function test_append_user_choices_appends_and_saves() {
+		$this->set_admin_user();
 		$field    = $this->get_persisted_field();
 		$captured = null;
 		$this->capture_updated_field( $captured );
@@ -347,6 +396,26 @@ class Test_ACF_Field_Select extends Abstract_ACF_Field_Test {
 		$this->assertArrayHasKey( 'purple', $captured['choices'] );
 		$this->assertArrayHasKey( 'orange', $captured['choices'], 'Appended choices should be sanitized with sanitize_text_field' );
 		$this->assertArrayNotHasKey( '<script>alert(1)</script>orange', $captured['choices'] );
+	}
+
+	/**
+	 * Test only users with the SCF capability append choices by default.
+	 */
+	public function test_append_user_choices_requires_capability_by_default() {
+		wp_set_current_user( 0 );
+		$field    = $this->get_persisted_field();
+		$captured = null;
+		$this->capture_updated_field( $captured );
+
+		$this->field_instance->append_user_choices_to_field( array( 'purple' ), $this->post_id, $field );
+		$this->assertNull( $captured, 'Choices are not appended for users without the SCF capability' );
+
+		add_filter( 'acf/fields/allow_append_choices', '__return_true' );
+		$this->field_instance->append_user_choices_to_field( array( 'purple' ), $this->post_id, $field );
+		remove_filter( 'acf/fields/allow_append_choices', '__return_true' );
+
+		$this->assertIsArray( $captured, 'The acf/fields/allow_append_choices filter can allow other users' );
+		$this->assertArrayHasKey( 'purple', $captured['choices'] );
 	}
 
 	/**
@@ -374,6 +443,7 @@ class Test_ACF_Field_Select extends Abstract_ACF_Field_Test {
 			}
 		);
 
+		$this->set_admin_user();
 		$field    = $this->get_persisted_field();
 		$captured = null;
 		$this->capture_updated_field( $captured );
@@ -404,5 +474,122 @@ class Test_ACF_Field_Select extends Abstract_ACF_Field_Test {
 		$this->field_instance->append_user_choices_to_field( array( 'purple' ), $this->post_id, $field );
 
 		$this->assertNull( $captured, 'acf_update_field should not be called when the cap is already reached' );
+	}
+
+	/**
+	 * Test get_values_not_yet_stored skips values already stored on the object, also as the
+	 * browser re-submits them from the rendered form (line breaks dropped, attribute decoded).
+	 */
+	public function test_get_values_not_yet_stored_skips_stored_values() {
+		$field = $this->get_field( array( 'multiple' => 1 ) );
+		update_post_meta( $this->post_id, $field['name'], array( 'planted', "new\nline", 'a &amp; b' ) );
+
+		$result = $this->field_instance->get_values_not_yet_stored( array( 'planted', 'newline', 'a & b', 'a &amp; b', 'purple' ), $this->post_id, $field );
+
+		$this->assertSame( array( 'purple' ), array_values( $result ) );
+	}
+
+	/**
+	 * Test get_values_not_yet_stored returns every value when nothing is stored yet.
+	 */
+	public function test_get_values_not_yet_stored_without_stored_value() {
+		$field = $this->get_field( array( 'multiple' => 1 ) );
+
+		$result = $this->field_instance->get_values_not_yet_stored( array( 'purple', 'orange' ), $this->post_id, $field );
+
+		$this->assertSame( array( 'purple', 'orange' ), array_values( $result ) );
+	}
+
+	/**
+	 * Test get_values_not_yet_stored skips a value stored in another Repeater row, also after a row
+	 * inserted above it was saved first and shifted the value into a row that is saved later.
+	 */
+	public function test_get_values_not_yet_stored_skips_values_moved_between_rows() {
+		$user_id = wp_insert_user(
+			array(
+				'user_login' => 'select_moved_rows_user',
+				'user_pass'  => 'password',
+				'user_email' => 'select_moved_rows@example.com',
+			)
+		);
+		$field   = $this->get_field(
+			array(
+				'multiple'     => 1,
+				'save_options' => 1,
+			)
+		);
+		$row     = static function ( $i ) use ( $field ) {
+			return array_merge( $field, array( 'name' => "rows_{$i}_{$field['name']}" ) );
+		};
+
+		foreach ( array( array( 'planted' ), array( 'other' ) ) as $i => $stored ) {
+			update_user_meta( $user_id, "rows_{$i}_{$field['name']}", $stored );
+			update_user_meta( $user_id, "_rows_{$i}_{$field['name']}", $field['key'] );
+		}
+
+		// The test datastore can't list all of an object's meta, so list the rows' meta for acf_get_meta().
+		$load_meta = static function ( $meta ) use ( $user_id, $field ) {
+			$meta = array();
+			foreach ( array( 0, 1 ) as $i ) {
+				$meta[ "rows_{$i}_{$field['name']}" ]  = get_user_meta( $user_id, "rows_{$i}_{$field['name']}", true );
+				$meta[ "_rows_{$i}_{$field['name']}" ] = $field['key'];
+			}
+			return $meta;
+		};
+		add_filter( 'acf/pre_load_meta', $load_meta );
+
+		// A new first row is saved without being compared (its value is an existing choice), then the
+		// row that held the first row's value before is compared.
+		$result = _acf_save_submitted_values(
+			function () use ( $row, $field, $user_id ) {
+				apply_filters( 'acf/pre_update_value', null, array( 'red' ), "user_{$user_id}", $row( 0 ) );
+				update_user_meta( $user_id, "rows_0_{$field['name']}", array( 'red' ) );
+				return $this->field_instance->get_values_not_yet_stored( array( 'planted', 'purple' ), "user_{$user_id}", $row( 1 ) );
+			}
+		);
+
+		remove_filter( 'acf/pre_load_meta', $load_meta );
+		wp_delete_user( $user_id );
+
+		$this->assertSame( array( 'purple' ), array_values( $result ), 'A value stored in another row should not count as new' );
+	}
+
+	/**
+	 * Test update_value with save_options only persists values added by the current user,
+	 * not values already stored on the object which the edit form re-submits.
+	 */
+	public function test_update_value_save_options_skips_stored_values() {
+		$admin_id = wp_insert_user(
+			array(
+				'user_login' => 'select_admin_user',
+				'user_pass'  => 'password',
+				'user_email' => 'select_admin@example.com',
+				'role'       => 'administrator',
+			)
+		);
+		wp_set_current_user( $admin_id );
+
+		$field = $this->get_persisted_field(
+			array(
+				'multiple'       => 1,
+				'create_options' => 1,
+				'save_options'   => 1,
+			)
+		);
+		// update_value reloads the raw field by ID; serve it from the store, as WorDBless stores post_content slashed.
+		acf_get_store( 'fields' )->set( $field['key'], $field )->alias( $field['key'], $field['ID'], $field['name'] );
+		update_post_meta( $this->post_id, $field['name'], array( 'red', 'planted' ) );
+
+		$captured = null;
+		$this->capture_updated_field( $captured );
+
+		$result = $this->field_instance->update_value( array( 'red', 'planted', 'purple' ), $this->post_id, $field );
+
+		wp_set_current_user( 0 );
+
+		$this->assertSame( array( 'red', 'planted', 'purple' ), $result, 'The submitted value should still be saved as-is' );
+		$this->assertIsArray( $captured, 'A value added by the current user should be appended' );
+		$this->assertArrayHasKey( 'purple', $captured['choices'] );
+		$this->assertArrayNotHasKey( 'planted', $captured['choices'], 'A value already stored on the object should not be appended' );
 	}
 }

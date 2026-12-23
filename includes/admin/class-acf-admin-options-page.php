@@ -18,6 +18,7 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 	 * Class for managing options pages in the WordPress admin.
 	 */
 	class acf_admin_options_page {
+		use \SCF\Forms\Option_Save_Guard;
 
 
 		/**
@@ -26,6 +27,15 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 		 * @var array Contains the current options page
 		 */
 		public $page;
+
+		/**
+		 * Whether the last options page save blocked any submitted field values.
+		 *
+		 * @since SCF 6.9.10
+		 *
+		 * @var bool
+		 */
+		protected $blocked_option_values = false;
 
 
 		/**
@@ -54,6 +64,10 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 				return;
 			}
 
+			// Menu slugs of ACF top-level pages. Pages are sorted with top-level pages first, so this is complete
+			// before any child is reached.
+			$acf_parents = array();
+
 			// loop
 			foreach ( $pages as $page ) {
 
@@ -61,10 +75,15 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 				$slug = '';
 				// parent
 				if ( empty( $page['parent_slug'] ) ) {
-					$slug = add_menu_page( $page['page_title'], $page['menu_title'], $page['capability'], $page['menu_slug'], array( $this, 'html' ), $page['icon_url'], $page['position'] );
+					$slug                              = add_menu_page( $page['page_title'], $page['menu_title'], $page['capability'], $page['menu_slug'], array( $this, 'html' ), $page['icon_url'], $page['position'] );
+					$acf_parents[ $page['menu_slug'] ] = true;
 					// child
 				} else {
-					$slug = add_submenu_page( $page['parent_slug'], $page['page_title'], $page['menu_title'], $page['capability'], $page['menu_slug'], array( $this, 'html' ), $page['position'] );
+					// Children of ACF pages are already sorted by position, so append them. WordPress treats the
+					// position as an insert index, and 0 or below would push the page in front of earlier siblings.
+					// Children of other menus (e.g. options-general.php) keep their position among the core items.
+					$position = isset( $acf_parents[ $page['parent_slug'] ] ) ? null : $page['position'];
+					$slug     = add_submenu_page( $page['parent_slug'], $page['page_title'], $page['menu_title'], $page['capability'], $page['menu_slug'], array( $this, 'html' ), $position );
 				}
 
 				// actions
@@ -88,18 +107,19 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 			// vars
 			$this->page = acf_get_options_page( $plugin_page );
 
+			// A redirecting parent registers its first child's slug with the parent's capability, so check the page's own.
+			if ( ! $this->page || ! current_user_can( $this->page['capability'] ) ) {
+				wp_die( esc_html__( 'Sorry, you are not allowed to access this page.', 'secure-custom-fields' ), 403 );
+			}
+
 			// get post_id (allow lang modification)
 			$this->page['post_id'] = acf_get_valid_post_id( $this->page['post_id'] );
 
 			// verify and remove nonce
 			if ( acf_verify_nonce( 'options' ) ) {
 
-				// Restrict submitted values to fields assigned to the current options page.
-				// phpcs:disable WordPress.Security.NonceVerification.Missing -- Verified above.
-				if ( isset( $_POST['acf'] ) && is_array( $_POST['acf'] ) ) {
-					$_POST['acf'] = $this->filter_options_page_field_values( $_POST['acf'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Sanitized downstream; save pipeline expects slashed input.
-				}
-				// phpcs:enable WordPress.Security.NonceVerification.Missing
+				// Restrict submitted values to fields rendered for the current options page, or belonging to field groups assigned to it.
+				acf_restrict_save_input( $this->get_options_page_save_args() );
 
 				// save data
 				if ( acf_validate_save_post( true ) ) {
@@ -108,7 +128,7 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 					acf_update_setting( 'autoload', $this->page['autoload'] );
 
 					// save
-					acf_save_post( $this->page['post_id'] );
+					$this->save_options_page_values();
 
 					/**
 					 * Fires after publishing a save on an options page.
@@ -121,7 +141,7 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 					do_action( 'acf/options_page/save', $this->page['post_id'], $this->page['menu_slug'] );
 
 					// redirect
-					wp_safe_redirect( add_query_arg( array( 'message' => '1' ) ) );
+					wp_safe_redirect( add_query_arg( array( 'message' => $this->blocked_option_values ? '2' : '1' ) ) );
 					exit;
 				}
 			}
@@ -157,67 +177,26 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 			wp_enqueue_script( 'post' );
 		}
 
+
 		/**
-		 * Returns the field groups assigned to the current options page.
+		 * Saves Options Page values after checking option ownership.
 		 *
-		 * @since SCF 6.9.3
+		 * Sets $blocked_option_values when a submitted value is rejected so the
+		 * save redirect can surface a warning notice.
 		 *
-		 * @return array
+		 * @since SCF 6.9.10
+		 *
+		 * @return bool
 		 */
-		protected function get_options_page_field_groups() {
-			return acf_get_field_groups(
-				array(
-					'options_page' => $this->page['menu_slug'],
-				)
+		protected function save_options_page_values(): bool {
+			$this->blocked_option_values = false;
+
+			return $this->save_post_with_option_guard(
+				$this->page['post_id'],
+				function () {
+					$this->blocked_option_values = true;
+				}
 			);
-		}
-
-		/**
-		 * Returns the top-level submitted field keys accepted by the current options page.
-		 *
-		 * Seamless clone subfields are submitted below the clone field's key, which is
-		 * extracted from their input prefix.
-		 *
-		 * @since SCF 6.9.3
-		 *
-		 * @return array
-		 */
-		protected function get_options_page_allowed_field_keys() {
-			$keys = array();
-
-			foreach ( $this->get_options_page_field_groups() as $field_group ) {
-				$fields = acf_get_fields( $field_group );
-
-				if ( ! $fields ) {
-					continue;
-				}
-
-				foreach ( $fields as $field ) {
-					$prefix = $field['prefix'] ?? 'acf';
-
-					if ( 'acf' === $prefix ) {
-						if ( ! empty( $field['key'] ) ) {
-							$keys[] = $field['key'];
-						}
-					} elseif ( is_string( $prefix ) && preg_match( '/^acf\[([^]]+)]$/', $prefix, $matches ) ) {
-						$keys[] = $matches[1];
-					}
-				}
-			}
-
-			return array_values( array_unique( array_filter( $keys ) ) );
-		}
-
-		/**
-		 * Filters submitted ACF values to the roots accepted by the current options page.
-		 *
-		 * @since SCF 6.9.3
-		 *
-		 * @param array $values Submitted ACF values.
-		 * @return array
-		 */
-		protected function filter_options_page_field_values( array $values ): array {
-			return array_intersect_key( $values, array_flip( $this->get_options_page_allowed_field_keys() ) );
 		}
 
 
@@ -235,6 +214,8 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 			// notices
 			if ( ! empty( $_GET['message'] ) && '1' === $_GET['message'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Used to display a notice.
 				acf_add_admin_notice( $this->page['updated_message'], 'success' );
+			} elseif ( ! empty( $_GET['message'] ) && '2' === $_GET['message'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Used to display a notice.
+				acf_add_admin_notice( __( 'Some values were not saved because they would overwrite existing site options that this page does not manage. An administrator can review and save this page to take ownership of them.', 'secure-custom-fields' ), 'warning' );
 			}
 
 			// add submit div
@@ -353,7 +334,7 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 			$fields = acf_get_fields( $field_group );
 
 			// render
-			acf_render_fields( $fields, $this->page['post_id'], 'div', $field_group['instruction_placement'] );
+			acf_render_fields( $fields, $this->page['post_id'], 'div', $field_group['instruction_placement'], array( 'render_id' => $this->get_options_page_render_id() ) );
 
 			?>
 			<script type="text/javascript">
@@ -366,6 +347,121 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 			<?php
 		}
 
+
+		/**
+		 * Returns the field groups assigned to the current options page.
+		 *
+		 * Used to derive the set of $_POST['acf'] keys the current save is allowed
+		 * to accept — see get_options_page_allowed_field_keys().
+		 *
+		 * @since ACF 6.8.7
+		 *
+		 * @return array
+		 */
+		protected function get_options_page_field_groups() {
+			return acf_get_field_groups(
+				array(
+					'options_page' => $this->page['menu_slug'],
+				)
+			);
+		}
+
+		/**
+		 * Returns the top-level $_POST['acf'] keys of the fields in the field groups assigned to the current options page.
+		 *
+		 * Since 6.8.11, saves also accept keys in the page's verified field lists; see get_options_page_save_args().
+		 *
+		 * @since ACF 6.8.7
+		 *
+		 * @return array
+		 */
+		protected function get_options_page_allowed_field_keys() {
+			$keys = array();
+
+			foreach ( $this->get_options_page_field_groups() as $field_group ) {
+				foreach ( (array) acf_get_fields( $field_group ) as $field ) {
+					$keys[] = acf_get_field_root_key( $field );
+				}
+			}
+
+			$keys = array_values( array_unique( array_filter( $keys ) ) );
+
+			/**
+			 * Filters the list of $_POST['acf'] keys an options page save is allowed to save.
+			 *
+			 * Use this to permit additional field keys when a developer dynamically injects fields
+			 * into an options page via JavaScript that aren't part of any field group assigned to
+			 * the page.
+			 *
+			 * @since ACF 6.8.7
+			 *
+			 * @param array $keys The allowed top-level $_POST['acf'] keys.
+			 * @param array $page The current options page configuration.
+			 */
+			$keys = apply_filters( 'acf/options_page/allowed_field_keys', $keys, $this->page );
+
+			// Re-normalize after the filter so a misbehaving callback can't break array_flip() with non-scalar or empty values.
+			return acf_normalize_field_keys( $keys );
+		}
+
+		/**
+		 * Filters submitted ACF values to the top-level keys accepted by the current options page:
+		 * fields rendered for the page, or belonging to field groups assigned to it.
+		 *
+		 * @since ACF 6.8.7
+		 * @since ACF 6.8.11 Also accepts fields in the page's verified field lists.
+		 *
+		 * @param array $values Submitted ACF values (typically $_POST['acf']).
+		 * @return array
+		 */
+		protected function filter_options_page_field_values( array $values ): array {
+			return acf_filter_save_values( $values, $this->get_options_page_save_args() );
+		}
+
+		/**
+		 * Returns the render ID fields on the current options page are rendered for.
+		 *
+		 * Options pages can share a post ID, so fields are rendered for the page rather than the post ID.
+		 *
+		 * @since ACF 6.8.11
+		 *
+		 * @return string
+		 */
+		protected function get_options_page_render_id() {
+			return 'options/' . $this->page['menu_slug'];
+		}
+
+		/**
+		 * Returns the args the current options page restricts submitted values with.
+		 *
+		 * @since ACF 6.8.11
+		 *
+		 * @return array
+		 */
+		protected function get_options_page_save_args() {
+			return array(
+				'context'    => 'options_page',
+				'post_id'    => $this->page['post_id'],
+				'render_ids' => array( $this->get_options_page_render_id() ),
+				'screen'     => array( 'options_page' => $this->page['menu_slug'] ),
+				'filter_arg' => $this->page,
+			);
+		}
+
+		/**
+		 * Applies the options page's own allowed keys filter, which predates the shared
+		 * `acf/form/options_page/allowed_field_keys` filter, after it.
+		 *
+		 * @since ACF 6.8.11
+		 *
+		 * @param array $keys The allowed top-level keys.
+		 * @param array $page The current options page configuration.
+		 * @return array
+		 */
+		public static function apply_legacy_allowed_field_keys_filter( $keys, $page ) {
+			/** This filter is documented in get_options_page_allowed_field_keys(). */
+			return apply_filters( 'acf/options_page/allowed_field_keys', acf_normalize_field_keys( $keys ), $page );
+		}
 
 		/**
 		 * Renders the options page HTML content.
@@ -382,6 +478,8 @@ if ( ! class_exists( 'acf_admin_options_page' ) ) :
 
 	// initialize
 	new acf_admin_options_page();
+
+	add_filter( 'acf/form/options_page/allowed_field_keys', array( 'acf_admin_options_page', 'apply_legacy_allowed_field_keys_filter' ), PHP_INT_MAX, 2 );
 endif;
 
 ?>

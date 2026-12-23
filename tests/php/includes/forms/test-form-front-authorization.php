@@ -39,6 +39,27 @@ class Test_Form_Front_Authorization extends BaseTestCase {
 	private $post_ids = array();
 
 	/**
+	 * Post types registered by the current test.
+	 *
+	 * @var string[]
+	 */
+	private $post_types = array();
+
+	/**
+	 * Block types registered by the current test.
+	 *
+	 * @var string[]
+	 */
+	private $block_names = array();
+
+	/**
+	 * Local field group keys registered by the current test.
+	 *
+	 * @var string[]
+	 */
+	private $group_keys = array();
+
+	/**
 	 * Hooks registered by the current test.
 	 *
 	 * @var array[]
@@ -80,8 +101,24 @@ class Test_Form_Front_Authorization extends BaseTestCase {
 			acf_remove_local_field( $field_key );
 		}
 
+		foreach ( $this->group_keys as $group_key ) {
+			acf_remove_local_field_group( $group_key );
+		}
+
+		foreach ( $this->block_names as $block_name ) {
+			acf_remove_block_type( $block_name );
+			if ( WP_Block_Type_Registry::get_instance()->is_registered( $block_name ) ) {
+				unregister_block_type( $block_name );
+			}
+		}
+		acf_get_store( 'block-meta-values' )->reset();
+
 		foreach ( array_unique( $this->post_ids ) as $post_id ) {
 			wp_delete_post( $post_id, true );
+		}
+
+		foreach ( $this->post_types as $post_type ) {
+			unregister_post_type( $post_type );
 		}
 
 		$_GET     = array();
@@ -159,6 +196,133 @@ class Test_Form_Front_Authorization extends BaseTestCase {
 
 		$this->assertSame( 0, get_current_user_id() );
 		$this->assertSame( 'anonymous value', get_post_meta( $post_id, $field_name, true ) );
+	}
+
+	/**
+	 * An anonymous front-end form cannot overwrite protected options, even when
+	 * a matching field reference already exists.
+	 *
+	 * @return void
+	 */
+	public function test_anonymous_front_end_form_cannot_adopt_protected_option(): void {
+		$missing                 = new stdClass();
+		$role_field_key          = 'field_front_options_role';
+		$spaced_role_field_key   = 'field_front_options_spaced_role';
+		$safe_field_key          = 'field_front_options_safe';
+		$role_option             = 'default_role';
+		$role_reference          = '_' . $role_option;
+		$safe_option             = 'default_scf_front_options_safe';
+		$safe_reference          = '_' . $safe_option;
+		$original_role           = get_option( $role_option, $missing );
+		$original_role_reference = get_option( $role_reference, $missing );
+		$original_safe           = get_option( $safe_option, $missing );
+		$original_safe_reference = get_option( $safe_reference, $missing );
+
+		$this->register_text_field( $role_field_key, 'role' );
+		$this->register_text_field( $spaced_role_field_key, 'role ' );
+		$this->register_text_field( $safe_field_key, 'scf_front_options_safe' );
+
+		$form = array(
+			'id'       => 'front-options-ownership',
+			'post_id'  => 'default',
+			'fields'   => array( $role_field_key, $safe_field_key ),
+			'honeypot' => false,
+			'return'   => '',
+		);
+
+		try {
+			wp_set_current_user( 0 );
+			update_option( $role_option, 'subscriber' );
+			delete_option( $role_reference );
+			delete_option( $safe_option );
+			delete_option( $safe_reference );
+
+			$request = $this->render_request( $form );
+			$this->submit_request(
+				$request,
+				array(
+					$role_field_key => 'administrator',
+					$safe_field_key => 'first safe value',
+				)
+			);
+
+			$this->assertSame( 0, get_current_user_id() );
+			$this->assertSame( 'subscriber', get_option( $role_option ) );
+			$this->assertSame( $missing, get_option( $role_reference, $missing ) );
+			$this->assertSame( 'first safe value', get_option( $safe_option ) );
+			$this->assertSame( $safe_field_key, get_option( $safe_reference ) );
+
+			update_option( $role_reference, $spaced_role_field_key );
+			$form['fields'] = array( $spaced_role_field_key, $safe_field_key );
+			$this->assertSame( 'subscriber', get_option( 'default_role ' ) );
+			$this->assertSame( $spaced_role_field_key, get_option( '_default_role ' ) );
+
+			$request = $this->render_request( $form );
+			$this->submit_request(
+				$request,
+				array(
+					$spaced_role_field_key => 'administrator',
+					$safe_field_key        => 'updated safe value',
+				)
+			);
+
+			$this->assertSame( 'subscriber', get_option( $role_option ) );
+			$this->assertSame( $spaced_role_field_key, get_option( $role_reference ) );
+			$this->assertSame( 'updated safe value', get_option( $safe_option ) );
+			$this->assertSame( $safe_field_key, get_option( $safe_reference ) );
+		} finally {
+			$this->restore_test_option( $role_option, $original_role, $missing );
+			$this->restore_test_option( $role_reference, $original_role_reference, $missing );
+			$this->restore_test_option( $safe_option, $original_safe, $missing );
+			$this->restore_test_option( $safe_reference, $original_safe_reference, $missing );
+			wp_set_current_user( 0 );
+		}
+	}
+
+	/**
+	 * Whitespace in custom storage cannot turn a field value into another
+	 * option's ownership marker.
+	 *
+	 * @return void
+	 */
+	public function test_front_end_form_cannot_plant_option_reference_with_whitespace_storage(): void {
+		$missing                   = new stdClass();
+		$marker_field_key          = 'field_front_reference_marker';
+		$planted_field_key         = 'field_front_reference_victim';
+		$victim_option             = 'scf_front_reference_victim';
+		$victim_reference          = '_' . $victim_option;
+		$marker_reference          = '_ ' . $victim_reference;
+		$original_victim           = get_option( $victim_option, $missing );
+		$original_victim_reference = get_option( $victim_reference, $missing );
+		$original_marker_reference = get_option( $marker_reference, $missing );
+
+		$this->register_text_field( $marker_field_key, $victim_option );
+
+		$form = array(
+			'id'       => 'front-options-reference',
+			'post_id'  => ' ',
+			'fields'   => array( $marker_field_key ),
+			'honeypot' => false,
+			'return'   => '',
+		);
+
+		try {
+			wp_set_current_user( 0 );
+			update_option( $victim_option, 'foreign-original' );
+			delete_option( $victim_reference );
+			delete_option( $marker_reference );
+
+			$request = $this->render_request( $form );
+			$this->submit_request( $request, array( $marker_field_key => $planted_field_key ) );
+			$this->assertSame( 'foreign-original', get_option( $victim_option ) );
+			$this->assertSame( $missing, get_option( $victim_reference, $missing ) );
+			$this->assertSame( $missing, get_option( $marker_reference, $missing ) );
+		} finally {
+			$this->restore_test_option( $victim_option, $original_victim, $missing );
+			$this->restore_test_option( $victim_reference, $original_victim_reference, $missing );
+			$this->restore_test_option( $marker_reference, $original_marker_reference, $missing );
+			wp_set_current_user( 0 );
+		}
 	}
 
 	/**
@@ -952,6 +1116,9 @@ class Test_Form_Front_Authorization extends BaseTestCase {
 			'wrong new_post'  => array( 'new_post' ),
 			'extra grant key' => array( 'extra_key' ),
 			'duplicate roots' => array( 'duplicate_roots' ),
+			'uppercase hash'  => array( 'uppercase_anchor' ),
+			'short hash'      => array( 'short_anchor' ),
+			'non-hex hash'    => array( 'non_hex_anchor' ),
 		);
 	}
 
@@ -1044,6 +1211,12 @@ class Test_Form_Front_Authorization extends BaseTestCase {
 					$grant['unexpected_claim'] = 'unsigned addition';
 				} elseif ( 'duplicate_roots' === $variant ) {
 					$grant['allowed_field_keys'][] = $grant['allowed_field_keys'][0];
+				} elseif ( 'uppercase_anchor' === $variant ) {
+					$grant['form_anchor'] = strtoupper( $grant['form_anchor'] );
+				} elseif ( 'short_anchor' === $variant ) {
+					$grant['form_anchor'] = substr( $grant['form_anchor'], 0, 63 );
+				} elseif ( 'non_hex_anchor' === $variant ) {
+					$grant['form_anchor'] = str_repeat( 'g', 64 );
 				}
 
 				// Re-sign these cases so they reach the schema or context check
@@ -1332,6 +1505,103 @@ class Test_Form_Front_Authorization extends BaseTestCase {
 	}
 
 	/**
+	 * Provides form submitters, whether the form creates the post, and whether their block fields are saved.
+	 *
+	 * @return array
+	 */
+	public function block_meta_submitter_provider(): array {
+		return array(
+			'anonymous visitor, existing post' => array( '', false, false ),
+			'subscriber, existing post'        => array( 'subscriber', false, false ),
+			'anonymous visitor, new post'      => array( '', true, false ),
+			'subscriber, new post'             => array( 'subscriber', true, false ),
+			// Creating posts doesn't grant writing to someone else's existing post.
+			'contributor, existing post'       => array( 'contributor', false, false ),
+			// Contributors can create posts, so they control the new post's content, block fields included.
+			'contributor, new post'            => array( 'contributor', true, true ),
+		);
+	}
+
+	/**
+	 * Post content submitted through a form only saves the fields of a post meta block for users who
+	 * can edit the form's post or, when the form creates the post, can create posts of its type.
+	 *
+	 * @dataProvider block_meta_submitter_provider
+	 *
+	 * @param string $role     The submitter's role, or empty for a logged-out visitor.
+	 * @param bool   $new_post Whether the form creates a post instead of updating one.
+	 * @param bool   $saved    Whether the block fields are saved.
+	 * @return void
+	 */
+	public function test_post_content_saves_block_meta_only_with_permission_to_write_the_post( string $role, bool $new_post, bool $saved ): void {
+		$field_key  = 'field_front_block_meta_rendered';
+		$field_name = 'front_block_meta_rendered';
+		$post_id    = $new_post ? 'new_post' : $this->create_post( 'Block meta target' );
+
+		$this->register_text_field( $field_key, $field_name );
+		$this->ensure_wysiwyg_field_type();
+		$this->register_post_meta_block( 'front-meta-block', 'field_front_block_secret', 'front_block_secret' );
+
+		if ( $role ) {
+			wp_set_current_user(
+				wp_insert_user(
+					array(
+						'user_login' => 'front-block-meta-' . $role . ( $new_post ? '-new' : '' ),
+						'user_pass'  => 'password',
+						'role'       => $role,
+					)
+				)
+			);
+		}
+
+		$request = $this->render_request(
+			array(
+				'id'           => 'front-block-meta',
+				'post_id'      => $post_id,
+				'new_post'     => array(
+					'post_type'   => 'post',
+					'post_status' => 'publish',
+				),
+				'fields'       => array( $field_key ),
+				'post_content' => true,
+				'kses'         => false,
+				'honeypot'     => false,
+				'return'       => '',
+			)
+		);
+
+		// WorDBless stores the slashed post data, which acf_save_block_meta_values() can't parse.
+		$this->add_test_hook( 'wp_insert_post_data', 'wp_unslash', 9 );
+		$this->add_test_hook(
+			'acf/submit_form',
+			function ( $form, $saved_post_id ) use ( &$post_id ) {
+				$post_id          = (int) $saved_post_id;
+				$this->post_ids[] = $post_id;
+			},
+			10,
+			2
+		);
+
+		// Request data is slashed, as WordPress does for $_POST.
+		$this->submit_request(
+			$request,
+			wp_slash(
+				array(
+					'_post_content' => '<!-- wp:acf/front-meta-block {"id":"block_front_meta","name":"acf/front-meta-block","data":{"front_block_secret":"injected"}} /-->',
+					$field_key      => 'rendered value',
+				)
+			)
+		);
+
+		$this->assertStringContainsString( 'wp:acf/front-meta-block', get_post_field( 'post_content', $post_id ) );
+		$this->assertSame( $saved ? 'injected' : '', get_post_meta( $post_id, 'front_block_secret', true ) );
+
+		if ( ! $saved ) {
+			$this->assertSame( 'rendered value', get_post_meta( $post_id, $field_name, true ) );
+		}
+	}
+
+	/**
 	 * Direct submit_form($form) calls keep their existing global and hook behavior.
 	 *
 	 * @return void
@@ -1615,6 +1885,104 @@ class Test_Form_Front_Authorization extends BaseTestCase {
 	}
 
 	/**
+	 * A visitor who can't edit the object can't run the validators of fields that aren't on a form they can see.
+	 *
+	 * @return void
+	 * @throws RuntimeException If AJAX handling raises an unrelated exception.
+	 */
+	public function test_ajax_validation_skips_fields_the_visitor_cannot_edit(): void {
+		$field_key = 'field_front_grant_unlisted';
+		acf_add_local_field(
+			array(
+				'key'      => $field_key,
+				'name'     => 'front_grant_unlisted',
+				'label'    => 'Internal score',
+				'type'     => 'text',
+				'required' => 1,
+			)
+		);
+		$this->field_keys[] = $field_key;
+
+		$post_id = wp_insert_post(
+			array(
+				'post_title'  => 'Unlisted field target',
+				'post_status' => 'publish',
+			)
+		);
+
+		// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Simulated AJAX validation request.
+		$_POST    = array(
+			'action'       => 'acf/validate_save_post',
+			'nonce'        => wp_create_nonce( 'acf_nonce' ),
+			'_acf_post_id' => $post_id,
+			'acf'          => array( $field_key => '' ),
+		);
+		$_REQUEST = $_POST;
+		// phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+
+		$response = $this->invoke_ajax_validation();
+		$this->assertSame( 1, $response['data']['valid'], 'A logged-out visitor must not run the field validator.' );
+
+		wp_set_current_user(
+			wp_insert_user(
+				array(
+					'user_login' => 'front-grant-unlisted-admin',
+					'user_pass'  => 'password',
+					'role'       => 'administrator',
+				)
+			)
+		);
+		// The first request removed the field from $_POST, so send it again.
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- Simulated AJAX validation request.
+		$_POST['nonce'] = wp_create_nonce( 'acf_nonce' );
+		$_POST['acf']   = array( $field_key => '' );
+		$_REQUEST       = $_POST;
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+
+		$response = $this->invoke_ajax_validation();
+		$this->assertSame( 0, $response['data']['valid'], 'A user who can edit the post must still be validated.' );
+		$this->assertStringContainsString( 'Internal score', $response['data']['errors'][0]['message'] );
+	}
+
+	/**
+	 * A generic post capability must not grant access to a custom post type's new-post fields.
+	 *
+	 * @return void
+	 */
+	public function test_post_creation_authority_uses_the_post_type_capability(): void {
+		$post_type = 'restricted_record';
+		register_post_type(
+			$post_type,
+			array(
+				'capability_type' => array( 'restricted_record', 'restricted_records' ),
+				'map_meta_cap'    => true,
+				'capabilities'    => array(
+					'create_posts' => 'create_restricted_records',
+				),
+			)
+		);
+		$this->post_types[] = $post_type;
+
+		$user_id = wp_insert_user(
+			array(
+				'user_login' => 'restricted-record-editor',
+				'user_pass'  => 'password',
+				'role'       => 'editor',
+			)
+		);
+		wp_set_current_user( $user_id );
+		$this->assertTrue( current_user_can( 'edit_posts' ) );
+		$this->assertFalse( current_user_can( get_post_type_object( $post_type )->cap->create_posts ) );
+
+		$_POST['_acf_post_id'] = 'post_0';
+		$_POST['post_type']    = $post_type;
+
+		$method = new ReflectionMethod( $this->form_front, 'current_user_can_edit_validation_target' );
+		$method->setAccessible( true );
+		$this->assertFalse( $method->invoke( $this->form_front ), 'The generic edit_posts capability must not grant access to this custom post type.' );
+	}
+
+	/**
 	 * Register a local text field.
 	 *
 	 * @param string $key  Field key.
@@ -1697,6 +2065,69 @@ class Test_Form_Front_Authorization extends BaseTestCase {
 
 		$this->field_keys[] = $parent_key;
 		$this->field_keys[] = $child_key;
+	}
+
+	/**
+	 * Registers a block that saves its fields to post meta, with one text field located on it.
+	 *
+	 * @param string $block_name The block name, without the `acf/` namespace.
+	 * @param string $key        Field key.
+	 * @param string $name       Field name.
+	 * @return void
+	 */
+	private function register_post_meta_block( string $block_name, string $key, string $name ): void {
+		// Location types, including the block rule, are loaded on init, which WorDBless doesn't fire.
+		acf_init();
+
+		acf_register_block_type(
+			array(
+				'name'          => $block_name,
+				'title'         => $block_name,
+				'use_post_meta' => true,
+			)
+		);
+		acf_add_local_field_group(
+			array(
+				'key'      => 'group_' . $key,
+				'title'    => $block_name,
+				'fields'   => array(
+					array(
+						'key'  => $key,
+						'name' => $name,
+						'type' => 'text',
+					),
+				),
+				'location' => array(
+					array(
+						array(
+							'param'    => 'block',
+							'operator' => '==',
+							'value'    => 'acf/' . $block_name,
+						),
+					),
+				),
+			)
+		);
+
+		$this->block_names[] = 'acf/' . $block_name;
+		$this->group_keys[]  = 'group_' . $key;
+		$this->field_keys[]  = $key;
+	}
+
+	/**
+	 * Restores an option after a test.
+	 *
+	 * @param string $name    Option name.
+	 * @param mixed  $value   Original value, or the sentinel when it was missing.
+	 * @param object $missing Missing-value sentinel.
+	 * @return void
+	 */
+	private function restore_test_option( string $name, $value, object $missing ): void {
+		if ( $missing === $value ) {
+			delete_option( $name );
+		} else {
+			update_option( $name, $value );
+		}
 	}
 
 	/**

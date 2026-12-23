@@ -25,7 +25,7 @@ if ( ! class_exists( 'ACF_Media' ) ) :
 			add_action( 'acf/save_post', array( $this, 'save_files' ), 5, 1 );
 
 			// Hook into Media Upload to run additional logic.
-			add_filter( 'wp_handle_upload_prefilter', array( $this, 'handle_upload_prefilter' ), 10, 1 );
+			add_filter( 'wp_handle_upload_prefilter', array( $this, 'handle_upload_prefilter' ), 20, 1 );
 
 			// Hook into Media Modal Query to run additional logic.
 			add_action( 'wp_ajax_query-attachments', array( $this, 'wp_ajax_query_attachments' ), -1 );
@@ -138,13 +138,14 @@ if ( ! class_exists( 'ACF_Media' ) ) :
 
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- Verified elsewhere.
 			// Search for field key within available data.
-			// Case 1) Media modal query.
-			if ( isset( $_POST['query']['_acfuploader'] ) ) {
-				$field_key = sanitize_text_field( $_POST['query']['_acfuploader'] );
+			// Case 1) Media modal upload, or basic upload where `acf_upload_files()` has set the key of the nonce-verified field.
+			// This must win over the query parameter so a basic upload cannot point validation at another (or no) field.
+			if ( isset( $_POST['_acfuploader'] ) ) {
+				$field_key = sanitize_text_field( wp_unslash( $_POST['_acfuploader'] ) );
 
-				// Case 2) Media modal upload.
-			} elseif ( isset( $_POST['_acfuploader'] ) ) {
-				$field_key = sanitize_text_field( $_POST['_acfuploader'] );
+				// Case 2) Media modal query.
+			} elseif ( isset( $_POST['query']['_acfuploader'] ) ) {
+				$field_key = sanitize_text_field( wp_unslash( $_POST['query']['_acfuploader'] ) );
 			}
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
 

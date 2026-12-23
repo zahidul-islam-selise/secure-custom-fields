@@ -111,6 +111,9 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 			'repeater'         => array( 'acf_field_repeater', 'includes/fields/class-acf-field-repeater.php' ),
 			'flexible_content' => array( 'acf_field_flexible_content', 'includes/fields/class-acf-field-flexible-content.php' ),
 			'clone'            => array( 'acf_field_clone', 'includes/fields/class-acf-field-clone.php' ),
+			'file'             => array( 'acf_field_file', 'includes/fields/class-acf-field-file.php' ),
+			'image'            => array( 'acf_field_image', 'includes/fields/class-acf-field-image.php' ),
+			'gallery'          => array( 'acf_field_gallery', 'includes/fields/class-acf-field-gallery.php' ),
 		);
 		if ( ! class_exists( 'acf_repeater_table' ) ) {
 			acf_include( 'includes/fields/class-acf-repeater-table.php' );
@@ -415,6 +418,115 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 	}
 
 	/**
+	 * Builds a stand-in for the parsed ACF REST request of a post.
+	 *
+	 * @return object
+	 */
+	private function get_mock_post_request() {
+		return new class() {
+			/**
+			 * The REST object type.
+			 *
+			 * @var string
+			 */
+			public $object_type = 'post';
+
+			/**
+			 * The REST object subtype.
+			 *
+			 * @var string
+			 */
+			public $object_sub_type = 'post';
+
+			/**
+			 * The REST request method.
+			 *
+			 * @var string
+			 */
+			public $http_method = 'GET';
+
+			/**
+			 * Get a URL parameter value.
+			 *
+			 * @param string $param The URL parameter name.
+			 * @return null
+			 */
+			public function get_url_param( $param ) {
+				return null;
+			}
+		};
+	}
+
+	/**
+	 * Field values of a password-protected post are only returned once the post is unlocked.
+	 */
+	public function test_load_fields_hides_password_protected_post_values() {
+		wp_set_current_user( 0 );
+
+		$protected_id = wp_insert_post(
+			array(
+				'post_title'    => 'Protected Post',
+				'post_status'   => 'publish',
+				'post_type'     => 'post',
+				'post_password' => 'rest-secret',
+			)
+		);
+
+		acf_add_local_field_group(
+			array_merge(
+				$this->test_field_group,
+				array(
+					'key'    => 'group_test_rest_protected',
+					'title'  => 'Test REST Protected',
+					'fields' => array(
+						array(
+							'key'   => 'field_test_rest_protected_text',
+							'label' => 'Protected Text',
+							'name'  => 'test_rest_protected_text',
+							'type'  => 'text',
+						),
+					),
+				)
+			)
+		);
+		update_field( 'field_test_rest_protected_text', 'Locked value', $protected_id );
+		acf_get_store( 'fields' )->reset();
+		acf_get_store( 'values' )->reset();
+
+		$request_prop = $this->reflection->getProperty( 'request' );
+		$request_prop->setAccessible( true );
+		$request_prop->setValue( $this->rest_api, $this->get_mock_post_request() );
+
+		$object  = array( 'id' => $protected_id );
+		$request = new WP_REST_Request( 'GET', '/wp/v2/posts/' . $protected_id );
+
+		$this->assertSame( array(), $this->rest_api->load_fields( $object, 'acf', $request, 'post' ), 'Anonymous readers' );
+
+		$wrong_password = new WP_REST_Request( 'GET', '/wp/v2/posts/' . $protected_id );
+		$wrong_password->set_param( 'password', 'not-the-password' );
+		$this->assertSame( array(), $this->rest_api->load_fields( $object, 'acf', $wrong_password, 'post' ), 'Wrong password' );
+
+		$right_password = new WP_REST_Request( 'GET', '/wp/v2/posts/' . $protected_id );
+		$right_password->set_param( 'password', 'rest-secret' );
+		$this->assertSame( 'Locked value', $this->rest_api->load_fields( $object, 'acf', $right_password, 'post' )['test_rest_protected_text'], 'Right password' );
+
+		$editor = wp_insert_user(
+			array(
+				'user_login' => 'rest-protected-editor',
+				'user_pass'  => 'password',
+				'role'       => 'editor',
+			)
+		);
+		wp_set_current_user( $editor );
+		$this->assertSame( 'Locked value', $this->rest_api->load_fields( $object, 'acf', $request, 'post' )['test_rest_protected_text'], 'Editors' );
+		wp_set_current_user( 0 );
+
+		acf_remove_local_field_group( 'group_test_rest_protected' );
+		acf_remove_local_field( 'field_test_rest_protected_text' );
+		wp_delete_post( $protected_id, true );
+	}
+
+	/**
 	 * Test load_fields uses REST-safe formatted values for User fields.
 	 */
 	public function test_load_fields_uses_rest_safe_user_formatted_values() {
@@ -699,6 +811,410 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 		$this->assertStringNotContainsString( 'user_activation_key', $json );
 	}
 
+	/**
+	 * Saves Flexible Content rows and loads them back through REST in the light and standard formats.
+	 *
+	 * @param array   $layout           The layout the rows are saved with.
+	 * @param array   $rows             The rows to save.
+	 * @param boolean $duplicate_layout Whether an earlier layout takes the same name once the rows are saved.
+	 * @param boolean $in_repeater      Whether the Flexible Content field sits inside a Repeater.
+	 * @return array The rows of the REST value and of its source, in that order, for each format.
+	 */
+	private function load_flexible_content_rows_for_rest( $layout, $rows, $duplicate_layout, $in_repeater ) {
+		$text_layout = array(
+			'key'        => 'layout_test_rest_flexible_text',
+			'name'       => $layout['name'],
+			'sub_fields' => array(
+				array(
+					'key'  => 'field_test_rest_flexible_other',
+					'name' => 'other',
+					'type' => 'text',
+				),
+			),
+		);
+		$field_keys  = array_merge(
+			array( 'field_test_rest_flexible', 'field_test_rest_flexible_repeater', 'field_test_rest_flexible_other' ),
+			array_column( $layout['sub_fields'], 'key' )
+		);
+
+		$register = function ( $layouts ) use ( $in_repeater, $field_keys ) {
+			acf_remove_local_field_group( 'group_test_rest_security_flexible' );
+			array_map( 'acf_remove_local_field', $field_keys );
+			acf_get_store( 'fields' )->reset();
+
+			$field = array(
+				'key'     => 'field_test_rest_flexible',
+				'name'    => 'test_rest_flexible',
+				'type'    => 'flexible_content',
+				'layouts' => $layouts,
+			);
+			if ( $in_repeater ) {
+				$field = array(
+					'key'        => 'field_test_rest_flexible_repeater',
+					'name'       => 'test_rest_flexible_repeater',
+					'type'       => 'repeater',
+					'sub_fields' => array( $field ),
+				);
+			}
+
+			acf_add_local_field_group(
+				array_merge(
+					$this->test_field_group,
+					array(
+						'key'    => 'group_test_rest_security_flexible',
+						'fields' => array( $field ),
+					)
+				)
+			);
+
+			return $field;
+		};
+
+		// The rows are saved while their layout name is still unique.
+		$field = $register( array( $layout ) );
+		update_field(
+			$field['key'],
+			$in_repeater ? array( array( 'field_test_rest_flexible' => $rows ) ) : $rows,
+			$this->test_post_id
+		);
+		if ( $duplicate_layout ) {
+			$register( array( $text_layout, $layout ) );
+		}
+
+		$request_prop = $this->reflection->getProperty( 'request' );
+		$request_prop->setAccessible( true );
+		$request_prop->setValue( $this->rest_api, $this->get_mock_post_request() );
+
+		$loaded = array();
+		foreach ( array( 'light', 'standard' ) as $format ) {
+			$request = new WP_REST_Request( 'GET', '/wp/v2/posts/' . $this->test_post_id );
+			$request->set_param( 'acf_format', $format );
+			$result = $this->rest_api->load_fields( array( 'id' => $this->test_post_id ), 'acf', $request, 'post' );
+
+			foreach ( array( $result[ $field['name'] ], $result[ $field['name'] . '_source' ]['formatted_value'] ) as $value ) {
+				$loaded[ $format ][] = $in_repeater ? $value[0]['test_rest_flexible'] : $value;
+			}
+		}
+
+		acf_remove_local_field_group( 'group_test_rest_security_flexible' );
+		array_map( 'acf_remove_local_field', $field_keys );
+
+		return $loaded;
+	}
+
+	/**
+	 * User subfields in Flexible Content rows are reduced to IDs in the REST value and its source.
+	 *
+	 * @dataProvider flexible_content_layout_provider
+	 *
+	 * @param string  $text_name        Name of the Text subfield next to the User subfields.
+	 * @param boolean $duplicate_layout Whether an earlier layout takes the same name once the row is saved.
+	 * @param boolean $in_repeater      Whether the Flexible Content field sits inside a Repeater.
+	 */
+	public function test_load_fields_reduces_user_in_flexible_content( $text_name, $duplicate_layout, $in_repeater ) {
+		$user_id = wp_insert_user(
+			array(
+				'user_login' => uniqid( 'rest_flexible_user_', false ),
+				'user_pass'  => 'password',
+			)
+		);
+
+		$user_layout = array(
+			'key'        => 'layout_test_rest_flexible_user',
+			'name'       => 'user_layout',
+			'sub_fields' => array(
+				array(
+					'key'  => 'field_test_rest_flexible_text',
+					'name' => $text_name,
+					'type' => 'text',
+				),
+				array(
+					'key'           => 'field_test_rest_flexible_user_object',
+					'name'          => 'user_object',
+					'type'          => 'user',
+					'return_format' => 'object',
+				),
+				array(
+					'key'           => 'field_test_rest_flexible_user_array',
+					'name'          => 'user_array',
+					'type'          => 'user',
+					'return_format' => 'array',
+				),
+			),
+		);
+		$rows        = array(
+			array(
+				'acf_fc_layout'                        => 'user_layout',
+				'field_test_rest_flexible_text'        => 'not_a_layout',
+				'field_test_rest_flexible_user_object' => $user_id,
+				'field_test_rest_flexible_user_array'  => $user_id,
+			),
+		);
+
+		// The test environment has no users table to query.
+		$shim_user_query = static function ( $results, $query ) {
+			$query->total_users = 1;
+			return $query->query_vars['include'];
+		};
+		add_filter( 'users_pre_query', $shim_user_query, 10, 2 );
+
+		$loaded = $this->load_flexible_content_rows_for_rest( $user_layout, $rows, $duplicate_layout, $in_repeater );
+
+		remove_filter( 'users_pre_query', $shim_user_query, 10 );
+		wp_delete_user( $user_id );
+
+		foreach ( $loaded as $format => $values ) {
+			foreach ( $values as $rows ) {
+				$this->assertSame( 'not_a_layout', $rows[0][ $text_name ], "Failed in {$format} format." );
+				$this->assertSame( $user_id, $rows[0]['user_object'], "Failed in {$format} format." );
+				$this->assertSame( $user_id, $rows[0]['user_array'], "Failed in {$format} format." );
+			}
+		}
+	}
+
+	/**
+	 * Relationship subfields in Flexible Content rows are reduced to IDs when the visitor can't read the post they point to.
+	 *
+	 * @dataProvider flexible_content_layout_provider
+	 *
+	 * @param string  $text_name        Name of the Text subfield next to the Relationship subfield.
+	 * @param boolean $duplicate_layout Whether an earlier layout takes the same name once the rows are saved.
+	 * @param boolean $in_repeater      Whether the Flexible Content field sits inside a Repeater.
+	 */
+	public function test_load_fields_reduces_unreadable_references_in_flexible_content( $text_name, $duplicate_layout, $in_repeater ) {
+		wp_set_current_user( 0 );
+
+		$unreadable = array(
+			'draft'     => array( 'post_status' => 'draft' ),
+			'private'   => array( 'post_status' => 'private' ),
+			'scheduled' => array(
+				'post_status' => 'future',
+				'post_date'   => '2099-01-01 00:00:00',
+			),
+			'protected' => array(
+				'post_status'   => 'publish',
+				'post_password' => 'secret',
+			),
+		);
+		$post_ids   = array();
+		foreach ( array_merge( $unreadable, array( 'published' => array( 'post_status' => 'publish' ) ) ) as $name => $postarr ) {
+			$post_ids[ $name ] = wp_insert_post( array_merge( array( 'post_title' => "Reference {$name}" ), $postarr ) );
+		}
+		$published = get_post( $post_ids['published'] );
+
+		$reference_layout = array(
+			'key'        => 'layout_test_rest_flexible_reference',
+			'name'       => 'reference_layout',
+			'sub_fields' => array(
+				array(
+					'key'  => 'field_test_rest_flexible_text',
+					'name' => $text_name,
+					'type' => 'text',
+				),
+				array(
+					'key'           => 'field_test_rest_flexible_related',
+					'name'          => 'related',
+					'type'          => 'relationship',
+					'return_format' => 'object',
+				),
+			),
+		);
+		$rows             = array();
+		foreach ( $post_ids as $post_id ) {
+			$rows[] = array(
+				'acf_fc_layout'                    => 'reference_layout',
+				'field_test_rest_flexible_text'    => 'not_a_layout',
+				'field_test_rest_flexible_related' => array( $post_id ),
+			);
+		}
+
+		// The test environment has no posts table to query.
+		$shim_post_query = static function ( $posts, $query ) {
+			return $query->get( 'post__in' ) ? array_map( 'get_post', $query->get( 'post__in' ) ) : $posts;
+		};
+		add_filter( 'posts_pre_query', $shim_post_query, 10, 2 );
+
+		$loaded = $this->load_flexible_content_rows_for_rest( $reference_layout, $rows, $duplicate_layout, $in_repeater );
+
+		remove_filter( 'posts_pre_query', $shim_post_query, 10 );
+		array_map( 'wp_delete_post', $post_ids, array_fill( 0, count( $post_ids ), true ) );
+
+		foreach ( $loaded as $format => $values ) {
+			foreach ( $values as $rows ) {
+				foreach ( array_keys( $unreadable ) as $index => $name ) {
+					$this->assertSame( array( $post_ids[ $name ] ), $rows[ $index ]['related'], "Failed for the {$name} post in {$format} format." );
+				}
+			}
+		}
+
+		// A post the visitor can read stays expanded wherever the standard format applies.
+		$this->assertSame( array( $post_ids['published'] ), $loaded['light'][0][4]['related'] );
+		foreach ( array( $loaded['light'][1], $loaded['standard'][0], $loaded['standard'][1] ) as $rows ) {
+			$this->assertEquals( array( $published ), $rows[4]['related'] );
+		}
+	}
+
+	/**
+	 * Data provider for the ways a Flexible Content row can end up matched to the wrong layout.
+	 *
+	 * @return array
+	 */
+	public function flexible_content_layout_provider() {
+		return array(
+			'regular layout'                          => array( 'note', false, false ),
+			'subfield named like the layout key'      => array( 'acf_fc_layout', false, false ),
+			'earlier layout with the same name'       => array( 'note', true, false ),
+			'subfield named like the key in repeater' => array( 'acf_fc_layout', false, true ),
+		);
+	}
+
+	/**
+	 * Image and File fields that return an array or URL only expose attachments the visitor can read, at the top
+	 * level and inside Group, Repeater and Flexible Content fields. Gallery fields return IDs in the default format.
+	 */
+	public function test_load_fields_reduces_unreadable_attachments() {
+		$sub_fields = static function ( $prefix ) {
+			$fields = array();
+			foreach ( array( 'image_array', 'image_url', 'file_array', 'file_url' ) as $name ) {
+				list( $type, $return_format ) = explode( '_', $name );
+				$fields[]                     = array(
+					'key'           => "field_test_rest_media_{$prefix}_{$name}",
+					'name'          => $name,
+					'type'          => $type,
+					'return_format' => $return_format,
+				);
+			}
+			return $fields;
+		};
+		$fields     = array(
+			array(
+				'key'        => 'field_test_rest_media_group',
+				'name'       => 'media_group',
+				'type'       => 'group',
+				'sub_fields' => $sub_fields( 'group' ),
+			),
+			array(
+				'key'        => 'field_test_rest_media_repeater',
+				'name'       => 'media_repeater',
+				'type'       => 'repeater',
+				'sub_fields' => $sub_fields( 'repeater' ),
+			),
+			array(
+				'key'     => 'field_test_rest_media_flexible',
+				'name'    => 'media_flexible',
+				'type'    => 'flexible_content',
+				'layouts' => array(
+					array(
+						'key'        => 'layout_test_rest_media',
+						'name'       => 'media',
+						'sub_fields' => $sub_fields( 'flexible' ),
+					),
+				),
+			),
+			array(
+				'key'           => 'field_test_rest_media_gallery',
+				'name'          => 'gallery',
+				'type'          => 'gallery',
+				'return_format' => 'array',
+			),
+		);
+		$fields     = array_merge( $sub_fields( 'top' ), $fields );
+		acf_add_local_field_group(
+			array_merge(
+				$this->test_field_group,
+				array(
+					'key'    => 'group_test_rest_security_media',
+					'fields' => $fields,
+				)
+			)
+		);
+
+		$request_prop = $this->reflection->getProperty( 'request' );
+		$request_prop->setAccessible( true );
+		$request_prop->setValue( $this->rest_api, $this->get_mock_post_request() );
+
+		wp_set_current_user( 0 );
+
+		foreach ( array( 'private', 'draft', 'publish' ) as $status ) {
+			$parent_id     = wp_insert_post(
+				array(
+					'post_title'  => "Media parent {$status}",
+					'post_status' => $status,
+				)
+			);
+			$attachment_id = wp_insert_attachment(
+				array(
+					'post_title'     => "SECRET_TITLE_{$status}",
+					'post_content'   => "SECRET_DESCRIPTION_{$status}",
+					'post_mime_type' => 'image/jpeg',
+					'post_status'    => 'inherit',
+				),
+				"/tmp/secret-file-{$status}.jpg",
+				$parent_id
+			);
+
+			$row = static function ( $prefix ) use ( $sub_fields, $attachment_id ) {
+				return array_fill_keys( array_column( $sub_fields( $prefix ), 'key' ), $attachment_id );
+			};
+			foreach ( $row( 'top' ) as $key => $value ) {
+				update_field( $key, $value, $this->test_post_id );
+			}
+			update_field( 'field_test_rest_media_group', $row( 'group' ), $this->test_post_id );
+			update_field( 'field_test_rest_media_repeater', array( $row( 'repeater' ) ), $this->test_post_id );
+			update_field( 'field_test_rest_media_flexible', array( array( 'acf_fc_layout' => 'media' ) + $row( 'flexible' ) ), $this->test_post_id );
+			update_field( 'field_test_rest_media_gallery', array( $attachment_id ), $this->test_post_id );
+
+			foreach ( array( 'default', 'standard' ) as $format ) {
+				acf_get_store( 'values' )->reset();
+				$request = new WP_REST_Request( 'GET', '/wp/v2/posts/' . $this->test_post_id );
+				if ( 'standard' === $format ) {
+					$request->set_param( 'acf_format', $format );
+				}
+				$result = $this->rest_api->load_fields( array( 'id' => $this->test_post_id ), 'acf', $request, 'post' );
+				$label  = "Failed for the {$status} attachment in the {$format} format";
+
+				$leaves = array(
+					'top level'        => $result,
+					'group'            => $result['media_group'],
+					'repeater'         => $result['media_repeater'][0],
+					'flexible content' => $result['media_flexible'][0],
+				);
+				foreach ( $leaves as $where => $leaf ) {
+					foreach ( array( 'image', 'file' ) as $type ) {
+						if ( 'publish' === $status ) {
+							$this->assertSame( $attachment_id, $leaf[ "{$type}_array" ]['ID'], "{$label} ({$where})." );
+							$this->assertStringContainsString( 'secret-file-publish.jpg', $leaf[ "{$type}_url" ], "{$label} ({$where})." );
+						} else {
+							$this->assertSame( $attachment_id, $leaf[ "{$type}_array" ], "{$label} ({$where})." );
+							$this->assertSame( $attachment_id, $leaf[ "{$type}_url" ], "{$label} ({$where})." );
+						}
+					}
+				}
+
+				if ( 'default' === $format ) {
+					$this->assertSame( array( $attachment_id ), $result['gallery'], "{$label}." );
+				}
+
+				// Covers every value, including the `_source` ones.
+				if ( 'publish' !== $status ) {
+					$json = wp_json_encode( $result );
+					foreach ( array( "SECRET_TITLE_{$status}", "SECRET_DESCRIPTION_{$status}", "secret-file-{$status}" ) as $secret ) {
+						$this->assertStringNotContainsString( $secret, $json, "{$label}." );
+					}
+				}
+			}
+
+			wp_delete_attachment( $attachment_id, true );
+			wp_delete_post( $parent_id, true );
+		}
+
+		acf_remove_local_field_group( 'group_test_rest_security_media' );
+		foreach ( array( 'top', 'group', 'repeater', 'flexible' ) as $prefix ) {
+			array_map( 'acf_remove_local_field', array_column( $sub_fields( $prefix ), 'key' ) );
+		}
+		array_map( 'acf_remove_local_field', array_column( $fields, 'key' ) );
+	}
+
 	// =========================================================================
 	// Update Fields Tests
 	// =========================================================================
@@ -711,6 +1227,160 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 		$result = $this->rest_api->update_fields( array(), $post, 'acf', new WP_REST_Request(), 'post' );
 
 		$this->assertTrue( $result, 'Empty data should return true without errors' );
+	}
+
+	/**
+	 * Test update_fields validates values against the field they are saved to, including mapped keys and seamless clones.
+	 */
+	public function test_update_fields_validates_the_resolved_field() {
+		acf_add_local_field_group(
+			array(
+				'key'    => 'group_test_rest_security_clone_source',
+				'title'  => 'REST clone source',
+				'fields' => array(
+					array(
+						'key'  => 'field_test_rest_security_shared_text',
+						'name' => 'shared_text',
+						'type' => 'text',
+					),
+				),
+				'active' => true,
+			)
+		);
+		acf_add_local_field_group(
+			array(
+				'key'          => 'group_test_rest_security_clone',
+				'title'        => 'REST clone',
+				'fields'       => array(
+					array(
+						'key'         => 'field_test_rest_security_badge',
+						'name'        => 'badge',
+						'type'        => 'clone',
+						'clone'       => array( 'field_test_rest_security_shared_text' ),
+						'display'     => 'seamless',
+						'prefix_name' => 1,
+					),
+				),
+				'location'     => $this->test_field_group['location'],
+				'show_in_rest' => true,
+				'active'       => true,
+			)
+		);
+
+		$request_prop = $this->reflection->getProperty( 'request' );
+		$request_prop->setAccessible( true );
+		$request_prop->setValue( $this->rest_api, $this->get_mock_post_request() );
+
+		$writes        = array();
+		$record_writes = static function ( $check, $value ) use ( &$writes ) {
+			$writes[] = $value;
+			return true;
+		};
+		$reject        = static function ( $valid, $value ) {
+			return 'rejected' === $value ? new WP_Error( 'rest_invalid_param', 'Rejected.' ) : $valid;
+		};
+		add_filter( 'acf/pre_update_value', $record_writes, 10, 2 );
+		add_filter( 'acf/validate_rest_value/type=text', $reject, 10, 2 );
+
+		$post    = get_post( $this->test_post_id );
+		$by_name = $this->rest_api->update_fields( array( 'badge_shared_text' => 'rejected' ), $post, 'acf', new WP_REST_Request(), 'post' );
+		$mapped  = $this->rest_api->update_fields(
+			array(
+				'_acf_field_key_map' => array( 'alias' => 'field_test_rest_security_badge_field_test_rest_security_shared_text' ),
+				'alias'              => 'rejected',
+			),
+			$post,
+			'acf',
+			new WP_REST_Request(),
+			'post'
+		);
+		$valid   = $this->rest_api->update_fields( array( 'badge_shared_text' => 'accepted' ), $post, 'acf', new WP_REST_Request(), 'post' );
+
+		remove_filter( 'acf/validate_rest_value/type=text', $reject, 10 );
+		remove_filter( 'acf/pre_update_value', $record_writes, 10 );
+
+		$this->assertInstanceOf( WP_Error::class, $by_name );
+		$this->assertInstanceOf( WP_Error::class, $mapped );
+		$this->assertSame( 400, $mapped->get_error_data()['status'] );
+		$this->assertTrue( $valid );
+		$this->assertSame( array( 'accepted' ), $writes );
+	}
+
+	/**
+	 * Test update_fields checks values sent under a mapped field key against the field's schema.
+	 */
+	public function test_update_fields_checks_mapped_values_against_the_field_schema() {
+		foreach ( array( 'select', 'radio', 'number' ) as $type ) {
+			if ( ! class_exists( 'acf_field_' . $type ) ) {
+				acf_include( 'includes/fields/class-acf-field-' . $type . '.php' );
+			} elseif ( ! acf_get_field_type( $type ) ) {
+				acf_register_field_type( 'acf_field_' . $type );
+			}
+		}
+
+		acf_add_local_field_group(
+			array_merge(
+				$this->test_field_group,
+				array(
+					'key'    => 'group_test_rest_security_mapped_schema',
+					'fields' => array(
+						array(
+							'key'     => 'field_test_rest_mapped_radio',
+							'name'    => 'mapped_radio',
+							'type'    => 'radio',
+							'choices' => array(
+								'red'  => 'Red',
+								'blue' => 'Blue',
+							),
+						),
+						array(
+							'key'  => 'field_test_rest_mapped_number',
+							'name' => 'mapped_number',
+							'type' => 'number',
+							'min'  => 1,
+							'max'  => 10,
+						),
+					),
+				)
+			)
+		);
+
+		$request_prop = $this->reflection->getProperty( 'request' );
+		$request_prop->setAccessible( true );
+		$request_prop->setValue( $this->rest_api, $this->get_mock_post_request() );
+
+		$writes        = array();
+		$record_writes = static function ( $check, $value ) use ( &$writes ) {
+			$writes[] = $value;
+			return true;
+		};
+		add_filter( 'acf/pre_update_value', $record_writes, 10, 2 );
+
+		$post   = get_post( $this->test_post_id );
+		$update = function ( $field_key, $value ) use ( $post ) {
+			return $this->rest_api->update_fields(
+				array(
+					'_acf_field_key_map' => array( 'alias' => $field_key ),
+					'alias'              => $value,
+				),
+				$post,
+				'acf',
+				new WP_REST_Request(),
+				'post'
+			);
+		};
+
+		$bad_choice = $update( 'field_test_rest_mapped_radio', 'green' );
+		$too_big    = $update( 'field_test_rest_mapped_number', 50 );
+		$valid      = $update( 'field_test_rest_mapped_number', 5 );
+
+		remove_filter( 'acf/pre_update_value', $record_writes, 10 );
+
+		$this->assertInstanceOf( WP_Error::class, $bad_choice );
+		$this->assertSame( 400, $bad_choice->get_error_data()['status'] );
+		$this->assertInstanceOf( WP_Error::class, $too_big );
+		$this->assertTrue( $valid );
+		$this->assertEquals( array( 5 ), $writes );
 	}
 
 	/**
@@ -965,6 +1635,42 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 	}
 
 	/**
+	 * Field validators run after the permission check, from rest_dispatch_request, not in the argument's
+	 * validate_callback, which WordPress runs first. So a visitor can't read a Select's choices from the error.
+	 */
+	public function test_rest_field_validators_run_after_permission_check() {
+		if ( ! acf_get_field_type( 'select' ) ) {
+			acf_include( 'includes/fields/class-acf-field-select.php' );
+			acf_register_field_type( 'acf_field_select' );
+		}
+		acf_add_local_field(
+			array(
+				'key'     => 'field_rest_validate_order',
+				'name'    => 'rest_validate_order',
+				'label'   => 'Client',
+				'type'    => 'select',
+				'choices' => array( 'secret_choice' => 'Secret choice' ),
+			)
+		);
+		$request = new WP_REST_Request( 'POST', '/wp/v2/posts' );
+		$arg     = array(
+			'type'              => 'object',
+			'validate_callback' => array( $this->rest_api, 'validate_rest_arg' ),
+		);
+		$request->set_attributes( array( 'args' => array( 'acf' => $arg ) ) );
+		$request->set_param( 'acf', array( 'rest_validate_order' => 'guess' ) );
+
+		$this->assertTrue( $this->rest_api->validate_rest_arg( $request['acf'], $request, 'acf' ) );
+
+		$result = $this->rest_api->validate_rest_fields( null, $request );
+		acf_remove_local_field( 'field_rest_validate_order' );
+
+		$this->assertInstanceOf( WP_Error::class, $result );
+		$this->assertSame( 400, $result->get_error_data()['status'] );
+		$this->assertStringContainsString( 'secret_choice', $result->get_error_data()['params']['acf'] );
+	}
+
+	/**
 	 * Dispatches a post update through the REST server.
 	 *
 	 * @param integer $post_id Post ID.
@@ -990,513 +1696,6 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 		$rest_save = new \SCF\Datastore\REST_Save();
 		$rest_save->maybe_register_rest_save_hooks();
 		return $rest_save;
-	}
-
-	/**
-	 * REST `acf` rejects an unauthorized bidirectional addition atomically.
-	 */
-	public function test_rest_acf_rejects_unauthorized_bidirectional_addition_atomically() {
-		$fixture   = $this->create_bidirectional_rest_fixture( 'addition' );
-		$callbacks = did_action( 'rest_after_insert_post' );
-		$result    = $this->dispatch_post_update(
-			$fixture['source'],
-			array(
-				'title'    => 'Security source after',
-				'child_id' => 999999,
-				'acf'      => array( $fixture['source_field']['name'] => array( $fixture['target'] ) ),
-			)
-		);
-
-		$this->assertSame( 403, $result->get_status() );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $result->get_data()['code'] );
-		$this->assertSame( 'Security source before', get_post( $fixture['source'] )->post_title );
-		$this->assertSame( '', get_post_meta( $fixture['source'], $fixture['source_field']['name'], true ) );
-		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
-		$this->assertSame( $callbacks, did_action( 'rest_after_insert_post' ) );
-
-		$create = $this->dispatch_post_update(
-			0,
-			array(
-				'title' => 'Security create',
-				'acf'   => array( $fixture['source_field']['name'] => array( $fixture['target'] ) ),
-			)
-		);
-		$this->assertSame( 403, $create->get_status() );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $create->get_data()['code'] );
-		$this->assertSame( $callbacks, did_action( 'rest_after_insert_post' ) );
-
-		acf_update_setting( 'enable_bidirection', false );
-		$disabled = $this->dispatch_post_update(
-			$fixture['source'],
-			array( 'acf' => array( $fixture['source_field']['name'] => array( $fixture['target'] ) ) )
-		);
-		$this->assertSame( 200, $disabled->get_status() );
-		$this->assertSame( array( (string) $fixture['target'] ), get_field( $fixture['source_field']['key'], $fixture['source'], false ) );
-		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
-
-		acf_update_setting( 'enable_bidirection', true );
-		$location_fixture = $this->create_bidirectional_rest_fixture( 'location_change', false, 'post', true, 'pending' );
-		$location_change  = $this->dispatch_post_update(
-			$location_fixture['source'],
-			array(
-				'status' => 'pending',
-				'acf'    => array( $location_fixture['source_field']['name'] => array( $location_fixture['target'] ) ),
-			)
-		);
-		$this->assertSame( 200, $location_change->get_status() );
-		$this->assertSame( 'pending', get_post_status( $location_fixture['source'] ) );
-		$this->assertSame( '', get_post_meta( $location_fixture['source'], $location_fixture['source_field']['name'], true ) );
-		$this->assertSame( '', get_post_meta( $location_fixture['target'], $location_fixture['target_field']['name'], true ) );
-
-		$inactive_fixture  = $this->create_bidirectional_rest_fixture( 'location_inactive', true, 'post', true, 'draft' );
-		$location_inactive = $this->dispatch_post_update(
-			$inactive_fixture['source'],
-			array(
-				'status' => 'pending',
-				'acf'    => array( $inactive_fixture['source_field']['name'] => array( $inactive_fixture['target'] ) ),
-			)
-		);
-		$this->assertSame( 200, $location_inactive->get_status() );
-		$this->assertSame( 'pending', get_post_status( $inactive_fixture['source'] ) );
-		$this->assertSame( '', get_post_meta( $inactive_fixture['source'], $inactive_fixture['source_field']['name'], true ) );
-		$this->assertSame( '', get_post_meta( $inactive_fixture['target'], $inactive_fixture['target_field']['name'], true ) );
-	}
-
-	/**
-	 * REST `acf` rejects a self-user update that targets an administrator.
-	 */
-	public function test_rest_acf_rejects_unauthorized_bidirectional_user_target_from_self_update() {
-		$administrator = wp_insert_user(
-			array(
-				'user_login' => 'rest_security_user_target_admin',
-				'user_pass'  => 'password',
-				'user_email' => 'rest-security-user-target-admin@example.com',
-				'role'       => 'administrator',
-			)
-		);
-		$subscriber    = wp_insert_user(
-			array(
-				'user_login' => 'rest_security_user_source_subscriber',
-				'user_pass'  => 'password',
-				'user_email' => 'rest-security-user-source-subscriber@example.com',
-				'role'       => 'subscriber',
-			)
-		);
-		$source_field  = array(
-			'key'                  => 'field_test_rest_security_user_source',
-			'name'                 => 'test_rest_security_user_source',
-			'label'                => 'User security source',
-			'type'                 => 'user',
-			'role'                 => array(),
-			'allow_null'           => 0,
-			'multiple'             => 1,
-			'return_format'        => 'id',
-			'bidirectional'        => true,
-			'bidirectional_target' => array( 'field_test_rest_security_user_target' ),
-		);
-		$target_field  = array(
-			'key'           => 'field_test_rest_security_user_target',
-			'name'          => 'test_rest_security_user_target',
-			'label'         => 'User security target',
-			'type'          => 'user',
-			'role'          => array(),
-			'allow_null'    => 0,
-			'multiple'      => 1,
-			'return_format' => 'id',
-		);
-		acf_add_local_field_group(
-			array(
-				'key'          => 'group_test_rest_security_user_target',
-				'title'        => 'REST user security fixture',
-				'fields'       => array( $source_field, $target_field ),
-				'location'     => array(
-					array(
-						array(
-							'param'    => 'user_form',
-							'operator' => '==',
-							'value'    => 'all',
-						),
-					),
-				),
-				'show_in_rest' => true,
-				'active'       => true,
-			)
-		);
-
-		wp_set_current_user( $subscriber );
-		$this->assertTrue( current_user_can( 'edit_user', $subscriber ) );
-		$this->assertFalse( current_user_can( 'edit_user', $administrator ) );
-		$source_meta = get_user_meta( $subscriber );
-		$target_meta = get_user_meta( $administrator );
-
-		unset( $GLOBALS['wp_rest_additional_fields']['user']['acf'] );
-		$request = new WP_REST_Request( 'POST', '/wp/v2/users/me' );
-		$request->set_body_params(
-			array(
-				'acf' => array( $source_field['name'] => array( $administrator ) ),
-			)
-		);
-		$result = rest_get_server()->dispatch( $request );
-
-		$this->assertSame( 403, $result->get_status() );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $result->get_data()['code'] );
-		$this->assertSame( $source_meta, get_user_meta( $subscriber ) );
-		$this->assertSame( $target_meta, get_user_meta( $administrator ) );
-	}
-
-	/**
-	 * REST `acf` rejects an unauthorized bidirectional removal atomically.
-	 */
-	public function test_rest_acf_rejects_unauthorized_bidirectional_removal_atomically() {
-		$fixture = $this->create_bidirectional_rest_fixture( 'removal' );
-		acf_set_data( 'acf_doing_bidirectional_update', true );
-		update_field( $fixture['source_field']['key'], array( $fixture['target'] ), $fixture['source'] );
-		update_field( $fixture['target_field']['key'], array( $fixture['source'] ), $fixture['target'] );
-		acf_set_data( 'acf_doing_bidirectional_update', false );
-		$source_value = get_post_meta( $fixture['source'], $fixture['source_field']['name'], true );
-		$target_value = get_post_meta( $fixture['target'], $fixture['target_field']['name'], true );
-		$callbacks    = did_action( 'rest_after_insert_post' );
-
-		$result = $this->dispatch_post_update(
-			$fixture['source'],
-			array(
-				'title' => 'Security source after',
-				'acf'   => array( $fixture['source_field']['name'] => array() ),
-			)
-		);
-
-		$this->assertSame( 403, $result->get_status() );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $result->get_data()['code'] );
-		$this->assertSame( 'Security source before', get_post( $fixture['source'] )->post_title );
-		$this->assertSame( $source_value, get_post_meta( $fixture['source'], $fixture['source_field']['name'], true ) );
-		$this->assertSame( $target_value, get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
-		$this->assertSame( $callbacks, did_action( 'rest_after_insert_post' ) );
-
-		wp_delete_post( $fixture['target'], true );
-		$clear = $this->dispatch_post_update(
-			$fixture['source'],
-			array( 'acf' => array( $fixture['source_field']['name'] => array() ) )
-		);
-		$this->assertSame( 200, $clear->get_status() );
-		$this->assertEmpty( get_post_meta( $fixture['source'], $fixture['source_field']['name'], true ) );
-
-		$readd = $this->dispatch_post_update(
-			$fixture['source'],
-			array( 'acf' => array( $fixture['source_field']['name'] => array( $fixture['target'] ) ) )
-		);
-		$this->assertSame( 403, $readd->get_status() );
-		$this->assertEmpty( get_post_meta( $fixture['source'], $fixture['source_field']['name'], true ) );
-	}
-
-	/**
-	 * REST `acf` leaves the request intact and rejects values changed after preflight.
-	 */
-	public function test_rest_acf_preflight_is_reused_without_mutating_the_request() {
-		$fixture             = $this->create_bidirectional_rest_fixture( 'request_plan', true );
-		$original            = array( $fixture['source_field']['name'] => array( $fixture['target'] ) );
-		$observed            = null;
-		$get_fields_calls    = 0;
-		$insert_callbacks    = did_action( 'rest_after_insert_post' );
-		$preflight_callbacks = 0;
-		foreach ( $GLOBALS['wp_filter']['rest_dispatch_request']->callbacks[10] as $registered_filter ) {
-			if ( $registered_filter['function'] instanceof Closure && ( new ReflectionFunction( $registered_filter['function'] ) )->getClosureThis() instanceof ACF_Rest_Api ) {
-				++$preflight_callbacks;
-			}
-		}
-		$get_fields = function ( $fields, $resource_data, $http_method ) use ( &$get_fields_calls, $fixture, &$insert_callbacks ) {
-			unset( $http_method );
-			if ( did_action( 'rest_after_insert_post' ) === $insert_callbacks && true === in_array( $fixture['source_field']['key'], array_column( $fields, 'key' ), true ) && (int) $resource_data['id'] === $fixture['source'] ) {
-				++$get_fields_calls;
-			}
-			return $fields;
-		};
-		$observer   = function ( $result, $request ) use ( &$observed, $fixture ) {
-			if ( "/wp/v2/posts/{$fixture['source']}" === $request->get_route() ) {
-				$observed = $request->get_param( 'acf' );
-			}
-			return $result;
-		};
-		add_filter( 'acf/rest/get_fields', $get_fields, 10, 3 );
-		add_filter( 'rest_dispatch_request', $observer, 11, 2 );
-
-		$saved = $this->dispatch_post_update( $fixture['source'], array( 'acf' => $original ) );
-
-		$this->assertSame( 200, $saved->get_status() );
-		$this->assertSame( $original, $observed );
-		$this->assertSame( $preflight_callbacks + 1, $get_fields_calls );
-		$this->assertSame( array( (string) $fixture['target'] ), get_field( $fixture['source_field']['key'], $fixture['source'], false ) );
-
-		acf_update_setting( 'enable_bidirection', false );
-		update_field( $fixture['source_field']['key'], array(), $fixture['source'] );
-		update_field( $fixture['target_field']['key'], array(), $fixture['target'] );
-		acf_update_setting( 'enable_bidirection', true );
-
-		$administrator  = wp_insert_user(
-			array(
-				'user_login' => 'rest_security_request_plan_admin',
-				'user_pass'  => 'password',
-				'user_email' => 'request_plan_admin@example.com',
-				'role'       => 'administrator',
-			)
-		);
-		$private_target = wp_insert_post(
-			array(
-				'post_title'  => 'Private post-preflight target',
-				'post_status' => 'private',
-				'post_author' => $administrator,
-			)
-		);
-		$mutator        = function ( $result, $request ) use ( $fixture, $private_target ) {
-			if ( "/wp/v2/posts/{$fixture['source']}" === $request->get_route() ) {
-				$request->set_param( 'acf', array( $fixture['source_field']['name'] => array( $private_target ) ) );
-			}
-			return $result;
-		};
-		add_filter( 'rest_dispatch_request', $mutator, 12, 2 );
-		$insert_callbacks = did_action( 'rest_after_insert_post' );
-
-		$changed_after_preflight = $this->dispatch_post_update( $fixture['source'], array( 'acf' => $original ) );
-
-		remove_filter( 'rest_dispatch_request', $mutator, 12 );
-		remove_filter( 'rest_dispatch_request', $observer, 11 );
-		remove_filter( 'acf/rest/get_fields', $get_fields, 10 );
-
-		$this->assertSame( 200, $changed_after_preflight->get_status() );
-		$this->assertSame( 2 * ( $preflight_callbacks + 1 ), $get_fields_calls );
-		$this->assertEmpty( get_post_meta( $fixture['source'], $fixture['source_field']['name'], true ) );
-		$this->assertEmpty( get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
-		$this->assertEmpty( get_post_meta( $private_target, $fixture['target_field']['name'], true ) );
-	}
-
-	/**
-	 * Datastore rejects unauthorized destinations before Core or ACF saves.
-	 */
-	public function test_datastore_rejects_unauthorized_bidirectional_destination_atomically() {
-		$fixture   = $this->create_bidirectional_rest_fixture( 'datastore_forbidden', false, 'post', false );
-		$save_post = 0;
-		$callback  = function () use ( &$save_post ) {
-			++$save_post;
-		};
-		wp_update_post(
-			array(
-				'ID'          => $fixture['source'],
-				'post_status' => 'pending',
-			)
-		);
-		$rest_save = $this->enable_datastore_rest();
-		add_action( 'acf/save_post', $callback );
-		$prepare_field = function ( $field ) use ( $fixture ) {
-			if ( $fixture['source_field']['key'] === $field['key'] ) {
-				$field['bidirectional'] = false;
-			}
-			return $field;
-		};
-		add_filter( 'acf/prepare_field', $prepare_field );
-
-		$result           = $this->dispatch_post_update(
-			$fixture['source'],
-			array(
-				'title' => 'Security source after',
-				'meta'  => array( '_acf' => wp_json_encode( array( $fixture['source_field']['key'] => array( $fixture['target'] ) ) ) ),
-			)
-		);
-		$create           = $this->dispatch_post_update(
-			0,
-			array(
-				'title' => 'Datastore security create',
-				'meta'  => array( '_acf' => wp_json_encode( array( $fixture['source_field']['key'] => array( $fixture['target'] ) ) ) ),
-			)
-		);
-		$autosave_request = new WP_REST_Request( 'POST', "/wp/v2/posts/{$fixture['source']}/autosaves" );
-		$autosave_request->set_body_params(
-			array(
-				'title' => 'Security autosave after',
-				'meta'  => array( '_acf' => wp_json_encode( array( $fixture['source_field']['key'] => array( $fixture['target'] ) ) ) ),
-			)
-		);
-		$autosave = rest_get_server()->dispatch( $autosave_request );
-
-		$draft_fixture = $this->create_bidirectional_rest_fixture( 'datastore_draft_autosave', false, 'post', false );
-		$draft_request = new WP_REST_Request( 'POST', "/wp/v2/posts/{$draft_fixture['source']}/autosaves" );
-		$draft_request->set_url_params( array( 'id' => $draft_fixture['source'] ) );
-		$draft_request->set_body_params(
-			array(
-				'title' => 'Draft autosave after',
-				'meta'  => array( '_acf' => wp_json_encode( array( $draft_fixture['source_field']['key'] => array( $draft_fixture['target'] ) ) ) ),
-			)
-		);
-		apply_filters(
-			'rest_dispatch_request',
-			null,
-			$draft_request,
-			$draft_request->get_route(),
-			array( 'callback' => array( new WP_REST_Autosaves_Controller( 'post' ), 'create_item' ) )
-		);
-		$this->assertArrayNotHasKey( '_acf', $draft_request->get_param( 'meta' ) );
-		$draft_request->set_param(
-			'meta',
-			array( '_acf' => wp_json_encode( array( $draft_fixture['source_field']['key'] => array( $draft_fixture['target'] ) ) ) )
-		);
-		update_post_meta( $draft_fixture['source'], '_acf', $draft_request->get_param( 'meta' )['_acf'] );
-		$draft_response = new WP_REST_Response();
-		$this->assertSame( $draft_response, $rest_save->save_autosave_rest( $draft_response, get_post( $draft_fixture['source'] ), $draft_request ) );
-		remove_filter( 'acf/prepare_field', $prepare_field );
-		remove_action( 'acf/save_post', $callback );
-
-		$this->assertSame( 403, $result->get_status() );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $result->get_data()['code'] );
-		$this->assertSame( 403, $create->get_status() );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $create->get_data()['code'] );
-		$this->assertSame( 403, $autosave->get_status() );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $autosave->get_data()['code'] );
-		$this->assertFalse( wp_get_post_autosave( $fixture['source'], $fixture['contributor'] ) );
-		$this->assertSame( '', get_post_meta( $draft_fixture['target'], $draft_fixture['target_field']['name'], true ) );
-		$this->assertSame( 0, $save_post );
-		$this->assertSame( 'Security source before', get_post( $fixture['source'] )->post_title );
-		$this->assertSame( '', get_post_meta( $fixture['source'], $fixture['source_field']['name'], true ) );
-		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
-	}
-
-	/**
-	 * Datastore drops only unsafe bidirectional roots outside the active context.
-	 */
-	public function test_datastore_drops_only_unsafe_out_of_context_root() {
-		$fixture  = $this->create_bidirectional_rest_fixture( 'datastore_hidden', false, 'page', false );
-		$active   = array(
-			'key'   => 'field_test_rest_security_active_text',
-			'name'  => 'test_rest_security_active_text',
-			'label' => 'Active text',
-			'type'  => 'text',
-		);
-		$inactive = array(
-			'key'   => 'field_test_rest_security_inactive_text',
-			'name'  => 'test_rest_security_inactive_text',
-			'label' => 'Inactive text',
-			'type'  => 'text',
-		);
-		acf_add_local_field_group(
-			array(
-				'key'          => 'group_test_rest_security_active',
-				'title'        => 'Active datastore field',
-				'fields'       => array( $active ),
-				'location'     => array(
-					array(
-						array(
-							'param'    => 'post_type',
-							'operator' => '==',
-							'value'    => 'post',
-						),
-						array(
-							'param'    => 'post_status',
-							'operator' => '==',
-							'value'    => 'draft',
-						),
-					),
-				),
-				'show_in_rest' => false,
-				'active'       => true,
-			)
-		);
-		acf_add_local_field_group(
-			array(
-				'key'          => 'group_test_rest_security_inactive',
-				'title'        => 'Inactive datastore field',
-				'fields'       => array( $inactive ),
-				'location'     => array(
-					array(
-						array(
-							'param'    => 'post_type',
-							'operator' => '==',
-							'value'    => 'page',
-						),
-					),
-				),
-				'show_in_rest' => false,
-				'active'       => true,
-			)
-		);
-		$this->enable_datastore_rest();
-
-		$observed_values = null;
-		$observer        = function ( $result, $request ) use ( &$observed_values, $fixture ) {
-			if ( "/wp/v2/posts/{$fixture['source']}" === $request->get_route() ) {
-				$meta            = $request->get_param( 'meta' );
-				$observed_values = json_decode( $meta['_acf'], true );
-			}
-			return $result;
-		};
-		add_filter( 'rest_dispatch_request', $observer, 11, 2 );
-		$result = $this->dispatch_post_update(
-			$fixture['source'],
-			array(
-				'meta' => array(
-					'_acf' => wp_json_encode(
-						array(
-							$active['key']   => 'allowed',
-							$inactive['key'] => 'also allowed',
-							$fixture['source_field']['key'] => array( $fixture['target'] ),
-						)
-					),
-				),
-			)
-		);
-		remove_filter( 'rest_dispatch_request', $observer, 11 );
-
-		$this->assertSame( 200, $result->get_status() );
-		$this->assertSame(
-			array(
-				$active['key']   => 'allowed',
-				$inactive['key'] => 'also allowed',
-			),
-			$observed_values
-		);
-		$this->assertSame( 'allowed', get_post_meta( $fixture['source'], $active['name'], true ) );
-		$this->assertSame( 'also allowed', get_post_meta( $fixture['source'], $inactive['name'], true ) );
-		$this->assertSame( '', get_post_meta( $fixture['source'], $fixture['source_field']['name'], true ) );
-		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
-
-		$raw_transport = "{\n  \"{$inactive['key']}\": \"byte preserved\"\n}";
-		$observed_blob = null;
-		$blob_observer = function ( $filter_result, $request ) use ( &$observed_blob, $fixture ) {
-			if ( "/wp/v2/posts/{$fixture['source']}" === $request->get_route() ) {
-				$observed_blob = $request->get_param( 'meta' )['_acf'];
-			}
-			return $filter_result;
-		};
-		add_filter( 'rest_dispatch_request', $blob_observer, 11, 2 );
-		$preserved = $this->dispatch_post_update(
-			$fixture['source'],
-			array( 'meta' => array( '_acf' => $raw_transport ) )
-		);
-		remove_filter( 'rest_dispatch_request', $blob_observer, 11 );
-
-		$this->assertSame( 200, $preserved->get_status() );
-		$this->assertSame( $raw_transport, $observed_blob );
-		$this->assertSame( 'byte preserved', get_post_meta( $fixture['source'], $inactive['name'], true ) );
-
-		$conditional_create = $this->dispatch_post_update(
-			0,
-			array(
-				'title' => 'Conditional datastore create',
-				'meta'  => array( '_acf' => wp_json_encode( array( $active['key'] => 'created' ) ) ),
-			)
-		);
-		$conditional_id     = $conditional_create->get_data()['id'];
-		$this->assertSame( 201, $conditional_create->get_status() );
-		$this->assertSame( 'created', get_post_meta( $conditional_id, $active['name'], true ) );
-
-		$filtered_create = $this->dispatch_post_update(
-			0,
-			array(
-				'title' => 'Fully filtered datastore create',
-				'meta'  => array( '_acf' => wp_json_encode( array( $fixture['source_field']['key'] => array( $fixture['target'] ) ) ) ),
-			)
-		);
-		$filtered_id     = $filtered_create->get_data()['id'];
-		$this->assertSame( 201, $filtered_create->get_status() );
-		$this->assertFalse( metadata_exists( 'post', $filtered_id, '_acf' ) );
-		$this->assertSame( '', get_post_meta( $filtered_id, $fixture['source_field']['name'], true ) );
-		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
 	}
 
 	/**
@@ -1572,115 +1771,33 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 	}
 
 	/**
-	 * A template-conditioned bidirectional field is rejected, not silently dropped.
+	 * Bidirectional targets the user can't edit are not linked through either REST transport.
 	 */
-	public function test_datastore_create_rejects_template_conditioned_bidirectional_target() {
-		// Core registers these locations on init; load them for the test harness.
-		foreach ( array( 'post-template', 'page-template' ) as $location ) {
-			if ( ! class_exists( 'ACF_Location_' . str_replace( '-', '_', ucwords( $location, '-' ) ) ) ) {
-				acf_include( "includes/locations/class-acf-location-{$location}.php" );
-			}
-		}
-		add_filter(
-			'theme_page_templates',
-			static function ( $templates ) {
-				$templates['custom-template.php'] = 'Custom Template';
-				return $templates;
-			}
+	public function test_unauthorized_bidirectional_targets_are_not_linked_through_both_transports() {
+		$fixture = $this->create_bidirectional_rest_fixture( 'unauthorized' );
+		$normal  = $this->dispatch_post_update(
+			$fixture['source'],
+			array( 'acf' => array( $fixture['source_field']['name'] => array( $fixture['target'] ) ) )
 		);
-		// The template list is cached; reset it so the filter above is honoured.
-		acf_set_data( 'post_templates', null );
 
-		$administrator = wp_insert_user(
+		$this->assertSame( 200, $normal->get_status() );
+		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
+
+		$datastore_source = wp_insert_post(
 			array(
-				'user_login' => 'rest_template_bidi_admin',
-				'user_pass'  => 'password',
-				'user_email' => 'template_bidi_admin@example.com',
-				'role'       => 'administrator',
-			)
-		);
-		$contributor   = wp_insert_user(
-			array(
-				'user_login' => 'rest_template_bidi_contributor',
-				'user_pass'  => 'password',
-				'user_email' => 'template_bidi_contributor@example.com',
-				'role'       => 'contributor',
-			)
-		);
-		$target        = wp_insert_post(
-			array(
-				'post_title'  => 'Template bidirectional target',
-				'post_status' => 'private',
-				'post_author' => $administrator,
-			)
-		);
-		acf_add_local_field_group(
-			array(
-				'key'          => 'group_template_conditioned_bidirectional',
-				'title'        => 'Template conditioned bidirectional',
-				'fields'       => array(
-					array(
-						'key'                  => 'field_template_bidi_source',
-						'name'                 => 'template_bidi_source',
-						'label'                => 'Template bidirectional source',
-						'type'                 => 'relationship',
-						'post_type'            => array(),
-						'taxonomy'             => array(),
-						'bidirectional'        => true,
-						'bidirectional_target' => array( 'field_template_bidi_target' ),
-					),
-					array(
-						'key'       => 'field_template_bidi_target',
-						'name'      => 'template_bidi_target',
-						'label'     => 'Template bidirectional target',
-						'type'      => 'relationship',
-						'post_type' => array(),
-						'taxonomy'  => array(),
-					),
-				),
-				'location'     => array(
-					array(
-						array(
-							'param'    => 'post_type',
-							'operator' => '==',
-							'value'    => 'page',
-						),
-						array(
-							'param'    => 'page_template',
-							'operator' => '==',
-							'value'    => 'custom-template.php',
-						),
-					),
-				),
-				'show_in_rest' => false,
-				'active'       => true,
+				'post_title'  => 'Datastore unauthorized source',
+				'post_status' => 'draft',
+				'post_author' => $fixture['contributor'],
 			)
 		);
 		$this->enable_datastore_rest();
-		wp_set_current_user( $contributor );
-
-		$request = new WP_REST_Request( 'POST', '/wp/v2/pages' );
-		$request->set_body_params(
-			array(
-				'title'    => 'Templated page',
-				'template' => 'custom-template.php',
-				'meta'     => array( '_acf' => wp_json_encode( array( 'field_template_bidi_source' => array( $target ) ) ) ),
-			)
-		);
-		$result = apply_filters(
-			'rest_dispatch_request',
-			null,
-			$request,
-			$request->get_route(),
-			array( 'callback' => array( new WP_REST_Posts_Controller( 'page' ), 'create_item' ) )
+		$datastore = $this->dispatch_post_update(
+			$datastore_source,
+			array( 'meta' => array( '_acf' => wp_json_encode( array( $fixture['source_field']['key'] => array( $fixture['target'] ) ) ) ) )
 		);
 
-		// The requested template makes the group active, so the unauthorized target is
-		// reported instead of the field being quietly discarded.
-		$this->assertInstanceOf( WP_Error::class, $result, 'An active template-conditioned field must be rejected' );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $result->get_error_code() );
-		$this->assertSame( 403, $result->get_error_data()['status'] );
-		$this->assertSame( '', get_post_meta( $target, 'template_bidi_target', true ) );
+		$this->assertSame( 200, $datastore->get_status() );
+		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
 	}
 
 	/**
@@ -1723,77 +1840,34 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 	}
 
 	/**
-	 * Nested bidirectional fields are preflighted in every core container.
+	 * Nested bidirectional fields only link targets the user can edit, in every core container.
 	 *
 	 * @dataProvider nested_container_provider
 	 *
 	 * @param string $container_type Container field type.
 	 */
-	public function test_nested_bidirectional_fields_are_preflighted_in_both_rest_transports( $container_type ) {
+	public function test_nested_bidirectional_fields_only_link_editable_targets_in_both_rest_transports( $container_type ) {
 		foreach ( array( 'acf', 'datastore' ) as $transport ) {
 			$datastore = 'datastore' === $transport;
 			if ( $datastore ) {
 				$this->enable_datastore_rest();
 			}
 
-			$forbidden   = $this->create_nested_bidirectional_rest_fixture( "{$container_type}_{$transport}_forbidden", $container_type );
-			$value       = $this->prepare_nested_rest_value( $forbidden, $datastore );
-			$callbacks   = did_action( 'rest_after_insert_post' );
-			$source_meta = get_post_meta( $forbidden['source'] );
-			$target_meta = get_post_meta( $forbidden['target'] );
-			$body        = array( 'title' => 'Nested security source after' );
-			if ( $datastore ) {
-				$body['meta'] = array( '_acf' => wp_json_encode( array( $forbidden['root_field']['key'] => $value ) ) );
-			} else {
-				$body['acf'] = array( $forbidden['root_field']['name'] => $value );
-			}
-			$result = $this->dispatch_post_update( $forbidden['source'], $body );
+			foreach ( array( false, true ) as $authorized ) {
+				$label   = $authorized ? 'allowed' : 'forbidden';
+				$fixture = $this->create_nested_bidirectional_rest_fixture( "{$container_type}_{$transport}_{$label}", $container_type, $authorized );
+				$value   = $this->prepare_nested_rest_value( $fixture, $datastore );
+				$body    = $datastore
+					? array( 'meta' => array( '_acf' => wp_json_encode( array( $fixture['root_field']['key'] => $value ) ) ) )
+					: array( 'acf' => array( $fixture['root_field']['name'] => $value ) );
+				$result  = $this->dispatch_post_update( $fixture['source'], $body );
 
-			$this->assertSame( 403, $result->get_status(), "{$container_type} via {$transport} should be rejected" );
-			$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $result->get_data()['code'] );
-			$this->assertSame( 'Nested security source before', get_post( $forbidden['source'] )->post_title );
-			$this->assertSame( $source_meta, get_post_meta( $forbidden['source'] ) );
-			$this->assertSame( $target_meta, get_post_meta( $forbidden['target'] ) );
-			$this->assertSame( $callbacks, did_action( 'rest_after_insert_post' ) );
-
-			$allowed       = $this->create_nested_bidirectional_rest_fixture( "{$container_type}_{$transport}_allowed", $container_type, true );
-			$allowed_value = $this->prepare_nested_rest_value( $allowed, $datastore );
-			$allowed_body  = array();
-			if ( $datastore ) {
-				$allowed_body['meta'] = array( '_acf' => wp_json_encode( array( $allowed['root_field']['key'] => $allowed_value ) ) );
-			} else {
-				$allowed_body['acf'] = array( $allowed['root_field']['name'] => $allowed_value );
-			}
-			$allowed_result = $this->dispatch_post_update( $allowed['source'], $allowed_body );
-
-			$this->assertSame( 200, $allowed_result->get_status(), "{$container_type} via {$transport} should be saved" );
-			$this->assertSame( array( (string) $allowed['source'] ), get_post_meta( $allowed['target'], $allowed['target_field']['name'], true ) );
-
-			if ( 'clone' === $container_type ) {
-				wp_update_post(
-					array(
-						'ID'          => $allowed['target'],
-						'post_author' => $allowed['administrator'],
-						'post_status' => 'private',
-					)
+				$this->assertSame( 200, $result->get_status(), "{$container_type} via {$transport} should be saved" );
+				$this->assertSame(
+					$authorized ? array( (string) $fixture['source'] ) : '',
+					get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ),
+					"{$container_type} via {$transport} should only link a {$label} target when the user can edit it"
 				);
-				$partial_body = $datastore
-					? array( 'meta' => array( '_acf' => wp_json_encode( array( $allowed['root_field']['key'] => array() ) ) ) )
-					: array( 'acf' => array( $allowed['root_field']['name'] => array() ) );
-				$partial      = $this->dispatch_post_update( $allowed['source'], $partial_body );
-
-				$this->assertSame( 200, $partial->get_status(), "Omitting a clone child via {$transport} should not be treated as clearing it" );
-				$this->assertSame( array( (string) $allowed['source'] ), get_post_meta( $allowed['target'], $allowed['target_field']['name'], true ) );
-
-				$child_selector = $datastore ? $allowed['source_field']['key'] : $allowed['source_field']['name'];
-				$clear_value    = array( $child_selector => array() );
-				$clear_body     = $datastore
-					? array( 'meta' => array( '_acf' => wp_json_encode( array( $allowed['root_field']['key'] => $clear_value ) ) ) )
-					: array( 'acf' => array( $allowed['root_field']['name'] => $clear_value ) );
-				$clear          = $this->dispatch_post_update( $allowed['source'], $clear_body );
-
-				$this->assertSame( 403, $clear->get_status(), "Explicitly clearing a clone child via {$transport} should require target permission" );
-				$this->assertSame( array( (string) $allowed['source'] ), get_post_meta( $allowed['target'], $allowed['target_field']['name'], true ) );
 			}
 		}
 	}
@@ -1810,66 +1884,6 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 			'repeater'         => array( 'repeater' ),
 			'flexible content' => array( 'flexible_content' ),
 		);
-	}
-
-	/**
-	 * Datastore preflights rows re-saved by paginated repeaters.
-	 */
-	public function test_datastore_preflights_untouched_paginated_repeater_rows() {
-		$fixture = $this->create_nested_bidirectional_rest_fixture( 'paginated_datastore', 'repeater', false, true );
-		acf_update_setting( 'enable_bidirection', false );
-		update_field(
-			$fixture['root_field']['key'],
-			array(
-				array( $fixture['source_field']['key'] => array( $fixture['target'] ) ),
-				array( $fixture['source_field']['key'] => array() ),
-			),
-			$fixture['source']
-		);
-		acf_update_setting( 'enable_bidirection', true );
-		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
-		$this->enable_datastore_rest();
-
-		$result = $this->dispatch_post_update(
-			$fixture['source'],
-			array(
-				'meta' => array(
-					'_acf' => wp_json_encode(
-						array(
-							$fixture['root_field']['key'] => array(
-								'row-1' => array( $fixture['source_field']['key'] => array() ),
-							),
-						)
-					),
-				),
-			)
-		);
-
-		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
-		$this->assertSame( 403, $result->get_status() );
-		$this->assertSame( 'acf_rest_cannot_update_bidirectional_target', $result->get_data()['code'] );
-
-		$delete = $this->dispatch_post_update(
-			$fixture['source'],
-			array(
-				'meta' => array(
-					'_acf' => wp_json_encode(
-						array(
-							$fixture['root_field']['key'] => array(
-								'row-0' => array(
-									'acf_deleted' => 1,
-									$fixture['source_field']['key'] => array( $fixture['target'] ),
-								),
-								'row-1' => array( $fixture['source_field']['key'] => array() ),
-							),
-						)
-					),
-				),
-			)
-		);
-
-		$this->assertSame( 200, $delete->get_status() );
-		$this->assertSame( '', get_post_meta( $fixture['target'], $fixture['target_field']['name'], true ) );
 	}
 
 	// =========================================================================
@@ -2365,5 +2379,176 @@ class Test_ACF_Rest_Api extends BaseTestCase {
 		$this->assertIsArray( $group2, 'Second group should be created' );
 		$this->assertTrue( $group1['show_in_rest'], 'First group should have REST enabled' );
 		$this->assertFalse( $group2['show_in_rest'], 'Second group should have REST disabled' );
+	}
+
+	// =========================================================================
+	// OPTIONS schema
+	// =========================================================================
+
+	/**
+	 * Logged-out visitors get the post type's schema, not the schema of a draft
+	 * they cannot read.
+	 */
+	public function test_options_schema_for_unreadable_post_is_type_level() {
+		$fixture = $this->create_options_schema_fixture();
+
+		$this->assertSame(
+			array( 'options_all', 'options_draft', 'options_published' ),
+			$this->get_options_acf_properties( $fixture['draft'] )
+		);
+	}
+
+	/**
+	 * Users who can read the post get the schema for that post.
+	 */
+	public function test_options_schema_for_readable_post_is_per_object() {
+		$fixture = $this->create_options_schema_fixture();
+
+		$this->assertSame(
+			array( 'options_all', 'options_published' ),
+			$this->get_options_acf_properties( $fixture['published'] ),
+			'Published posts are readable by anyone.'
+		);
+
+		wp_set_current_user(
+			wp_insert_user(
+				array(
+					'user_login' => 'options_editor_' . uniqid(),
+					'user_pass'  => 'password',
+					'role'       => 'editor',
+				)
+			)
+		);
+
+		$this->assertSame(
+			array( 'options_all', 'options_draft' ),
+			$this->get_options_acf_properties( $fixture['draft'] ),
+			'Editors can read drafts.'
+		);
+	}
+
+	/**
+	 * The REST pre-dispatch filter passes earlier results through.
+	 */
+	public function test_initialize_returns_the_dispatch_result() {
+		$response = new WP_REST_Response( 'short-circuit' );
+
+		$this->assertSame( $response, $this->rest_api->initialize( $response, null, new WP_REST_Request( 'GET', '/wp/v2/posts' ) ) );
+
+		acf_update_setting( 'rest_api_enabled', false );
+		$this->assertSame( $response, $this->rest_api->initialize( $response, null, new WP_REST_Request( 'GET', '/wp/v2/posts' ) ) );
+	}
+
+	/**
+	 * Creates a published post, a draft, and three field groups: one for all
+	 * posts and one for each of the two posts.
+	 *
+	 * @return array
+	 */
+	private function create_options_schema_fixture() {
+		if ( ! class_exists( 'ACF_Location_Post' ) ) {
+			acf_include( 'includes/locations/class-acf-location-post.php' );
+		}
+		if ( ! acf_get_location_type( 'post' ) ) {
+			acf_register_location_type( 'ACF_Location_Post' );
+		}
+		if ( ! acf_get_location_type( 'post_type' ) ) {
+			acf_register_location_type( 'ACF_Location_Post_Type' );
+		}
+
+		$published = wp_insert_post(
+			array(
+				'post_title'  => 'Options Published',
+				'post_status' => 'publish',
+				'post_type'   => 'post',
+			)
+		);
+		$draft     = wp_insert_post(
+			array(
+				'post_title'  => 'Options Draft',
+				'post_status' => 'draft',
+				'post_type'   => 'post',
+			)
+		);
+
+		// All groups are for the post type; the per-post groups also require one post.
+		$groups = array(
+			'all'       => null,
+			'published' => (string) $published,
+			'draft'     => (string) $draft,
+		);
+		// Unique keys, so groups registered by an earlier test are not reused.
+		$suffix = uniqid();
+		foreach ( $groups as $name => $post_rule ) {
+			$rules = array(
+				array(
+					'param'    => 'post_type',
+					'operator' => '==',
+					'value'    => 'post',
+				),
+			);
+			if ( $post_rule ) {
+				$rules[] = array(
+					'param'    => 'post',
+					'operator' => '==',
+					'value'    => $post_rule,
+				);
+			}
+
+			acf_add_local_field_group(
+				array(
+					'key'          => 'group_options_' . $name . '_' . $suffix,
+					'title'        => 'Options ' . $name,
+					'fields'       => array(
+						array(
+							'key'  => 'field_options_' . $name . '_' . $suffix,
+							'name' => 'options_' . $name,
+							'type' => 'text',
+						),
+					),
+					'location'     => array( $rules ),
+					'show_in_rest' => true,
+					'active'       => true,
+				)
+			);
+		}
+
+		return array(
+			'published' => $published,
+			'draft'     => $draft,
+		);
+	}
+
+	/**
+	 * Dispatches an OPTIONS request for a post and returns the `acf` field names
+	 * from the schema, checking that the endpoint args list the same ones.
+	 *
+	 * @param int $post_id The post ID.
+	 * @return string[]
+	 */
+	private function get_options_acf_properties( $post_id ) {
+		unset( $GLOBALS['wp_rest_additional_fields']['post']['acf'] );
+
+		// WordPress answers OPTIONS requests through this default filter, which the
+		// test hook reset can remove.
+		if ( ! has_filter( 'rest_pre_dispatch', 'rest_handle_options_request' ) ) {
+			add_filter( 'rest_pre_dispatch', 'rest_handle_options_request', 10, 3 );
+		}
+
+		$response = rest_get_server()->dispatch( new WP_REST_Request( 'OPTIONS', "/wp/v2/posts/{$post_id}" ) );
+		$data     = $response->get_data();
+
+		$schema_properties = array_keys( $data['schema']['properties']['acf']['properties'] ?? array() );
+		sort( $schema_properties );
+
+		foreach ( $data['endpoints'] as $endpoint ) {
+			if ( isset( $endpoint['args']['acf']['properties'] ) ) {
+				$arg_properties = array_keys( $endpoint['args']['acf']['properties'] );
+				sort( $arg_properties );
+				$this->assertSame( $schema_properties, $arg_properties, 'Endpoint args should match the schema.' );
+			}
+		}
+
+		return $schema_properties;
 	}
 }

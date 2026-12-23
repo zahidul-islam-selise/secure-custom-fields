@@ -6,18 +6,94 @@
 
 * @var ACF_Rest_Request
 
+### `$wp_request`
+
+The WP_REST_Request object.
+
+* @var WP_REST_Request|null
+
+### `$per_object_schema`
+
+Per-object schema set by maybe_apply_per_object_schema().
+
+* @var array|null
+
 ### `$embed_links`
 
 * @var ACF_Rest_Embed_Links
 
-### `$rest_update_plan`
+### `$core_controllers`
 
-Fields and updates resolved during the current REST request.
+Cached controllers WP core does not lazy-load.
 
-* @since SCF 6.9.5
-* @var array|null
+* @var array<string, WP_REST_Controller>
 
 ## Methods
+
+### `maybe_apply_per_object_schema`
+
+Upgrade both OPTIONS surfaces (schema.properties.acf and
+endpoints[].args.acf) from the type-level union to per-object precision
+when the caller can read the target object.
+
+* @since ACF 6.8.10
+* @return void
+
+### `build_per_object_schema`
+
+Build the per-object ACF schema for the current request's target object.
+
+* @since ACF 6.8.10
+* @param integer|string $object_id The target object ID (may be a child id for revisions/autosaves).
+* @return array
+
+### `build_schema_from_field_groups`
+
+Build the ACF schema scaffold and populate its `properties` from the
+given field groups. Shared between the type-level get_schema() and the
+per-object build_per_object_schema() so both surfaces stay in lockstep.
+
+* @since ACF 6.8.10
+* @param array               $field_groups Field groups to walk.
+* @param integer|string|null $object_id    Object ID passed to get_fields() so field-level filters see the target.
+* @return array
+
+### `enrich_options_endpoint_args`
+
+Filter callback for `rest_endpoints`. Swaps the per-object properties
+into the `acf` entry of each matching endpoint's args. Only runs for
+OPTIONS requests on routes matching the current URL, so write
+validation is left untouched.
+
+* @since ACF 6.8.10
+* @param array $endpoints Endpoints as passed by WP_REST_Server::get_routes().
+* @return array
+
+### `current_user_can_read_request_object`
+
+Whether the current caller can read the given object. Fails closed
+(returns false) when permission cannot be conclusively verified.
+Callers guarantee that $this->wp_request is a WP_REST_Request.
+
+* @since ACF 6.8.10
+* @param integer|string $object_id The effective target ID (child ID if present, otherwise the URL id).
+* @param integer|string $child_id  The URL child_id, if any — signals a revision/autosave context.
+* @return boolean
+
+### `resolve_rest_controller`
+
+Resolve the WP REST controller for the current request's object type.
+
+* @since ACF 6.8.10
+* @return WP_REST_Controller|null
+
+### `get_core_controller`
+
+Cache and return a WP core REST controller for 'user' or 'comment'.
+
+* @since ACF 6.8.10
+* @param string $object_type One of 'user' or 'comment'.
+* @return WP_REST_Controller|null
 
 ### `register_field`
 
@@ -25,14 +101,16 @@ Register our custom property as a REST field.
 
 ### `get_schema`
 
-Dynamically generate the schema for the current request.
+Generate the type-level schema for the current request's object type.
+Gets baked into $wp_rest_additional_fields and endpoint args at
+rest_api_init. Per-object precision is layered on top in
+maybe_apply_per_object_schema() and enrich_options_endpoint_args().
 
 * @return array
 
 ### `validate_rest_arg`
 
-Validate the request args. Mostly a wrapper for `rest_validate_request_arg()`, but also
-fires off a filter, so we can add some custom validation for specific fields.
+Validate the request args against the schema, with `rest_validate_request_arg()`.
 
 * This will likely no longer be needed once WordPress implements something like `validate_callback`
 and `sanitize_callback` for nested schema properties, see:
@@ -41,6 +119,25 @@ and `sanitize_callback` for nested schema properties, see:
 * @param \WP_REST_Request $request
 * @param string           $param
 * @return boolean|WP_Error
+
+### `validate_rest_fields`
+
+Runs the field validators on the `acf` argument after the route's permission check.
+
+* @since SCF 6.9.12
+* @param mixed           $result  The dispatch result, or null to let the route handle the request.
+* @param WP_REST_Request $request The request.
+* @return mixed The unchanged result, or a 400 error if a value isn't valid.
+
+### `is_password_protected_content_hidden`
+
+Checks whether a post's field values must stay out of the response because the
+post is password protected and the caller has neither unlocked it nor can edit it.
+
+* @since ACF 6.8.11
+* @param integer         $post_id The post ID.
+* @param WP_REST_Request $request The current request.
+* @return boolean
 
 ### `load_fields`
 
@@ -53,26 +150,6 @@ it is required by WordPress.
 * @param string          $object_sub_type Note that this isn't the same as $this->object_type. This variable is
 more specific and can be a post type or taxonomy.
 * @return array
-
-### `check_bidirectional_target_permissions`
-
-Check bidirectional target permissions before the REST callback runs.
-
-* @since SCF 6.9.5
-* @param mixed           $dispatch_result Result from an earlier dispatch filter.
-* @param WP_REST_Request $request         Current REST request.
-* @return mixed|WP_Error
-
-### `prepare_field_updates`
-
-Resolve incoming values against fields active for the REST object.
-
-* @since SCF 6.9.5
-* @param array   $data            Incoming ACF field values.
-* @param integer $object_id       Object ID, or zero for a create request.
-* @param string  $object_type     ACF object type.
-* @param string  $object_sub_type Post type, taxonomy, or user.
-* @return array Field, value, and submitted field name tuples.
 
 ### `update_fields`
 

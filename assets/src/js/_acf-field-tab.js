@@ -232,7 +232,7 @@
 
 				this.$el = $(
 					'<div class="acf-tab-wrap -' +
-						placement +
+						acf.escAttr( placement ) +
 						'"><ul class="' +
 						ulClass +
 						'"></ul></div>'
@@ -515,6 +515,7 @@
 		priority: 50,
 
 		actions: {
+			refresh: 'render',
 			prepare: 'render',
 			append: 'render',
 			unload: 'onUnload',

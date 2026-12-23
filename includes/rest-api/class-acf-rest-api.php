@@ -12,45 +12,305 @@ if ( class_exists( 'ACF_Rest_Api' ) ) {
 
 class ACF_Rest_Api {
 
-
 	/** @var ACF_Rest_Request */
 	private $request;
+
+	/**
+	 * The WP_REST_Request object.
+	 *
+	 * @var WP_REST_Request|null
+	 */
+	private $wp_request;
+
+	/**
+	 * Per-object schema set by maybe_apply_per_object_schema().
+	 *
+	 * @var array|null
+	 */
+	private $per_object_schema;
 
 	/** @var ACF_Rest_Embed_Links */
 	private $embed_links;
 
 	/**
-	 * Fields and updates resolved during the current REST request.
+	 * Cached controllers WP core does not lazy-load.
 	 *
-	 * @since SCF 6.9.5
-	 * @var array|null
+	 * @var array<string, WP_REST_Controller>
 	 */
-	private $rest_update_plan;
+	private static $core_controllers = array();
 
 	public function __construct() {
-		add_filter( 'rest_pre_dispatch', array( $this, 'initialize' ), 10, 3 );
-		add_filter( 'rest_dispatch_request', \Closure::fromCallable( array( $this, 'check_bidirectional_target_permissions' ) ), 10, 2 );
+		// Priority 9 runs before rest_handle_options_request (priority 10).
+		add_filter( 'rest_pre_dispatch', array( $this, 'initialize' ), 9, 3 );
 		add_action( 'rest_api_init', array( $this, 'register_field' ) );
+		add_filter( 'rest_dispatch_request', array( $this, 'validate_rest_fields' ), 10, 2 );
+		add_filter( 'rest_endpoints', array( $this, 'enrich_options_endpoint_args' ) );
 	}
 
 	public function initialize( $response, $handler, $request ) {
-		$this->rest_update_plan = null;
 		if ( ! acf_get_setting( 'rest_api_enabled' ) ) {
-			return;
+			return $response;
 		}
+
+		// Clear per-request state so a prior dispatch's per-object properties can't leak into enrich_options_endpoint_args().
+		$this->per_object_schema = null;
+		$this->wp_request        = $request;
 
 		// Parse request and set the object for local access.
 		$this->request = new ACF_Rest_Request();
 		$this->request->parse_request( $request );
 
-		// Register the 'acf' REST property.
 		$this->register_field();
+		$this->maybe_apply_per_object_schema();
 
 		// If embed links are enabled in ACF's global settings, init the handler and set for local access.
 		if ( acf_get_setting( 'rest_api_embed_links' ) ) {
 			$this->embed_links = new ACF_Rest_Embed_Links();
 			$this->embed_links->initialize();
 		}
+
+		return $response;
+	}
+
+	/**
+	 * Upgrade both OPTIONS surfaces (schema.properties.acf and
+	 * endpoints[].args.acf) from the type-level union to per-object precision
+	 * when the caller can read the target object.
+	 *
+	 * @since ACF 6.8.10
+	 *
+	 * @return void
+	 */
+	private function maybe_apply_per_object_schema() {
+		// Both outputs are only read during OPTIONS response building.
+		if ( ! ( $this->wp_request instanceof WP_REST_Request ) || 'OPTIONS' !== $this->wp_request->get_method() ) {
+			return;
+		}
+
+		if ( ! $this->request instanceof ACF_Rest_Request || ! $this->request->object_type ) {
+			return;
+		}
+
+		$child_id  = $this->request->get_url_param( 'child_id' );
+		$object_id = $child_id ? $child_id : $this->request->get_url_param( 'id' );
+
+		// Collection routes are already correct at the type-level union.
+		if ( ! $object_id ) {
+			return;
+		}
+
+		if ( ! $this->current_user_can_read_request_object( $object_id, $child_id ) ) {
+			return;
+		}
+
+		$per_object = $this->build_per_object_schema( $object_id );
+
+		if ( empty( $per_object['properties'] ) ) {
+			return;
+		}
+
+		$this->per_object_schema = $per_object;
+
+		$base = $this->request->child_object_type
+			? $this->request->child_object_type
+			: $this->request->object_sub_type;
+		if ( ! $base ) {
+			return;
+		}
+
+		global $wp_rest_additional_fields;
+		if ( isset( $wp_rest_additional_fields[ $base ]['acf'] ) ) {
+			$wp_rest_additional_fields[ $base ]['acf']['schema'] = $per_object;
+		}
+	}
+
+	/**
+	 * Build the per-object ACF schema for the current request's target object.
+	 *
+	 * @since ACF 6.8.10
+	 *
+	 * @param integer|string $object_id The target object ID (may be a child id for revisions/autosaves).
+	 * @return array
+	 */
+	private function build_per_object_schema( $object_id ) {
+		$field_groups = $this->get_field_groups_by_id(
+			$object_id,
+			$this->request->object_type,
+			$this->request->object_sub_type
+		);
+
+		return $this->build_schema_from_field_groups( $field_groups, $object_id );
+	}
+
+	/**
+	 * Build the ACF schema scaffold and populate its `properties` from the
+	 * given field groups. Shared between the type-level get_schema() and the
+	 * per-object build_per_object_schema() so both surfaces stay in lockstep.
+	 *
+	 * @since ACF 6.8.10
+	 *
+	 * @param array               $field_groups Field groups to walk.
+	 * @param integer|string|null $object_id    Object ID passed to get_fields() so field-level filters see the target.
+	 * @return array
+	 */
+	private function build_schema_from_field_groups( array $field_groups, $object_id = null ) {
+		$schema = array(
+			'description' => 'ACF field data',
+			'type'        => 'object',
+			'properties'  => array(),
+			'arg_options' => array(
+				'validate_callback' => array( $this, 'validate_rest_arg' ),
+			),
+		);
+
+		foreach ( $field_groups as $field_group ) {
+			foreach ( $this->get_fields( $field_group, $object_id ) as $field ) {
+				$schema['properties'][ $field['name'] ] = acf_get_field_rest_schema( $field );
+			}
+		}
+
+		return $schema;
+	}
+
+	/**
+	 * Filter callback for `rest_endpoints`. Swaps the per-object properties
+	 * into the `acf` entry of each matching endpoint's args. Only runs for
+	 * OPTIONS requests on routes matching the current URL, so write
+	 * validation is left untouched.
+	 *
+	 * @since ACF 6.8.10
+	 *
+	 * @param array $endpoints Endpoints as passed by WP_REST_Server::get_routes().
+	 * @return array
+	 */
+	public function enrich_options_endpoint_args( $endpoints ) {
+		if (
+			empty( $this->per_object_schema )
+			|| ! ( $this->wp_request instanceof WP_REST_Request )
+			|| 'OPTIONS' !== $this->wp_request->get_method()
+		) {
+			return $endpoints;
+		}
+
+		$current_route = $this->wp_request->get_route();
+		if ( empty( $current_route ) ) {
+			return $endpoints;
+		}
+
+		$per_object_properties = $this->per_object_schema['properties'];
+
+		foreach ( $endpoints as $route_pattern => &$handlers ) {
+			if ( ! preg_match( '@^' . $route_pattern . '$@i', $current_route ) ) {
+				continue;
+			}
+
+			foreach ( $handlers as &$handler ) {
+				if ( ! is_array( $handler ) || ! isset( $handler['args']['acf'] ) || ! is_array( $handler['args']['acf'] ) ) {
+					continue;
+				}
+				// Preserve validate_callback, sanitize_callback, etc — only swap properties.
+				$handler['args']['acf']['properties'] = $per_object_properties;
+			}
+			unset( $handler );
+		}
+		unset( $handlers );
+
+		return $endpoints;
+	}
+
+	/**
+	 * Whether the current caller can read the given object. Fails closed
+	 * (returns false) when permission cannot be conclusively verified.
+	 * Callers guarantee that $this->wp_request is a WP_REST_Request.
+	 *
+	 * @since ACF 6.8.10
+	 *
+	 * @param integer|string $object_id The effective target ID (child ID if present, otherwise the URL id).
+	 * @param integer|string $child_id  The URL child_id, if any — signals a revision/autosave context.
+	 * @return boolean
+	 */
+	private function current_user_can_read_request_object( $object_id, $child_id ) {
+		// Revisions and autosaves inherit edit_post on the parent.
+		if ( $child_id ) {
+			$parent_id = (int) $this->request->get_url_param( 'id' );
+			return $parent_id > 0 && acf_current_user_can_edit_post( $parent_id );
+		}
+
+		$controller = $this->resolve_rest_controller();
+		if ( ! $controller instanceof WP_REST_Controller ) {
+			return false;
+		}
+
+		// untrailingslashit so trailing-slash URLs still match core's route registrations.
+		$route = untrailingslashit( $this->wp_request->get_route() );
+		if ( '' === $route ) {
+			return false;
+		}
+
+		$check = new WP_REST_Request( 'GET', $route );
+		$check->set_url_params( array( 'id' => $object_id ) );
+		$check->set_query_params( array( 'context' => 'view' ) );
+
+		// Strict === so WP_Error is treated as unauthorized.
+		return true === $controller->get_item_permissions_check( $check );
+	}
+
+	/**
+	 * Resolve the WP REST controller for the current request's object type.
+	 *
+	 * @since ACF 6.8.10
+	 *
+	 * @return WP_REST_Controller|null
+	 */
+	private function resolve_rest_controller() {
+		switch ( $this->request->object_type ) {
+			case 'post':
+				$type = get_post_type_object( $this->request->object_sub_type );
+				break;
+			case 'term':
+				$type = get_taxonomy( $this->request->object_sub_type );
+				break;
+			case 'user':
+			case 'comment':
+				return self::get_core_controller( $this->request->object_type );
+			default:
+				return null;
+		}
+
+		if ( ! $type || ! $type->show_in_rest ) {
+			return null;
+		}
+
+		$controller = $type->get_rest_controller();
+
+		return $controller instanceof WP_REST_Controller ? $controller : null;
+	}
+
+	/**
+	 * Cache and return a WP core REST controller for 'user' or 'comment'.
+	 *
+	 * @since ACF 6.8.10
+	 *
+	 * @param string $object_type One of 'user' or 'comment'.
+	 * @return WP_REST_Controller|null
+	 */
+	private static function get_core_controller( $object_type ) {
+		if ( isset( self::$core_controllers[ $object_type ] ) ) {
+			return self::$core_controllers[ $object_type ];
+		}
+
+		switch ( $object_type ) {
+			case 'user':
+				self::$core_controllers[ $object_type ] = new WP_REST_Users_Controller();
+				break;
+			case 'comment':
+				self::$core_controllers[ $object_type ] = new WP_REST_Comments_Controller();
+				break;
+			default:
+				return null;
+		}
+
+		return self::$core_controllers[ $object_type ];
 	}
 
 	/**
@@ -99,56 +359,25 @@ class ACF_Rest_Api {
 	}
 
 	/**
-	 * Dynamically generate the schema for the current request.
+	 * Generate the type-level schema for the current request's object type.
+	 * Gets baked into $wp_rest_additional_fields and endpoint args at
+	 * rest_api_init. Per-object precision is layered on top in
+	 * maybe_apply_per_object_schema() and enrich_options_endpoint_args().
 	 *
 	 * @return array
 	 */
 	private function get_schema() {
-		$schema = array(
-			'description' => 'ACF field data',
-			'type'        => 'object',
-			'properties'  => array(),
-			'arg_options' => array(
-				'validate_callback' => array( $this, 'validate_rest_arg' ),
-			),
-		);
-
-		// If we don't have an object type, we can't determine the schema for the current request.
 		$object_type = $this->request->object_type;
-		if ( ! $object_type ) {
-			return $schema;
-		}
 
-		$object_id       = $this->request->get_url_param( 'id' );
-		$child_id        = $this->request->get_url_param( 'child_id' );
-		$object_sub_type = $this->request->object_sub_type;
+		$field_groups = $object_type
+			? $this->get_field_groups_by_object_type( $object_type )
+			: array();
 
-		if ( $child_id ) {
-			$object_id = $child_id;
-		}
-
-		if ( ! $object_id ) {
-			$field_groups = $this->get_field_groups_by_object_type( $object_type );
-		} else {
-			$field_groups = $this->get_field_groups_by_id( $object_id, $object_type, $object_sub_type );
-		}
-
-		if ( empty( $field_groups ) ) {
-			return $schema;
-		}
-
-		foreach ( $field_groups as $field_group ) {
-			foreach ( $this->get_fields( $field_group, $object_id ) as $field ) {
-				$schema['properties'][ $field['name'] ] = acf_get_field_rest_schema( $field );
-			}
-		}
-
-		return $schema;
+		return $this->build_schema_from_field_groups( $field_groups );
 	}
 
 	/**
-	 * Validate the request args. Mostly a wrapper for `rest_validate_request_arg()`, but also
-	 * fires off a filter, so we can add some custom validation for specific fields.
+	 * Validate the request args against the schema, with `rest_validate_request_arg()`.
 	 *
 	 * This will likely no longer be needed once WordPress implements something like `validate_callback`
 	 * and `sanitize_callback` for nested schema properties, see:
@@ -161,14 +390,28 @@ class ACF_Rest_Api {
 	 * @return boolean|WP_Error
 	 */
 	public function validate_rest_arg( $value, $request, $param ) {
-		// Validate all fields with default WordPress validation first.
-		$valid = rest_validate_request_arg( $value, $request, $param );
+		// WordPress validates arguments before the route's permission check, so the field validators run later, in validate_rest_fields().
+		return rest_validate_request_arg( $value, $request, $param );
+	}
 
-		if ( true !== $valid ) {
-			return $valid;
+	/**
+	 * Runs the field validators on the `acf` argument after the route's permission check.
+	 *
+	 * @since SCF 6.9.12
+	 *
+	 * @param mixed           $result  The dispatch result, or null to let the route handle the request.
+	 * @param WP_REST_Request $request The request.
+	 * @return mixed The unchanged result, or a 400 error if a value isn't valid.
+	 */
+	public function validate_rest_fields( $result, $request ) {
+		$args  = $request->get_attributes()['args'] ?? array();
+		$value = $request->get_param( 'acf' );
+
+		if ( null !== $result || null === $value || array( $this, 'validate_rest_arg' ) !== ( $args['acf']['validate_callback'] ?? null ) ) {
+			return $result;
 		}
 
-		foreach ( $value as $field_name => $field_value ) {
+		foreach ( (array) $value as $field_name => $field_value ) {
 			$field = acf_get_field( $field_name );
 
 			if ( ! $field ) {
@@ -186,12 +429,49 @@ class ACF_Rest_Api {
 			 */
 			$valid = apply_filters( 'acf/validate_rest_value/type=' . $field['type'], true, $field_value, $field );
 
-			if ( true !== $valid ) {
-				return $valid;
+			if ( true === $valid ) {
+				continue;
 			}
+
+			// Same response WordPress gives when an argument's validate_callback fails.
+			$params  = array( 'acf' => is_wp_error( $valid ) ? implode( ' ', $valid->get_error_messages() ) : __( 'Invalid parameter.', 'secure-custom-fields' ) );
+			$details = is_wp_error( $valid ) ? array( 'acf' => rest_convert_error_to_response( $valid )->get_data() ) : array();
+
+			return new WP_Error(
+				'rest_invalid_param',
+				/* translators: %s: List of invalid parameters. */
+				sprintf( __( 'Invalid parameter(s): %s', 'secure-custom-fields' ), 'acf' ),
+				array(
+					'status'  => 400,
+					'params'  => $params,
+					'details' => $details,
+				)
+			);
 		}
 
-		return true;
+		return $result;
+	}
+
+	/**
+	 * Checks whether a post's field values must stay out of the response because the
+	 * post is password protected and the caller has neither unlocked it nor can edit it.
+	 *
+	 * @since ACF 6.8.11
+	 *
+	 * @param integer         $post_id The post ID.
+	 * @param WP_REST_Request $request The current request.
+	 * @return boolean
+	 */
+	private function is_password_protected_content_hidden( $post_id, $request ) {
+		$post = get_post( $post_id );
+
+		if ( ! $post instanceof WP_Post || ! post_password_required( $post ) || current_user_can( 'edit_post', $post->ID ) ) {
+			return false;
+		}
+
+		$password = $request instanceof WP_REST_Request ? $request->get_param( 'password' ) : '';
+
+		return ! is_string( $password ) || '' === $password || ! hash_equals( $post->post_password, $password );
 	}
 
 	/**
@@ -221,6 +501,11 @@ class ACF_Rest_Api {
 		}
 
 		$object_sub_type = str_replace( '-revision', '', $object_sub_type );
+
+		// Don't expose field values of a password-protected post until the password is provided.
+		if ( 'post' === $object_type && $this->is_password_protected_content_hidden( $object_id, $request ) ) {
+			return $fields;
+		}
 
 		// Get all field groups for the current object.
 		$field_groups = $this->get_field_groups_by_id( $object_id, $object_type, $object_sub_type );
@@ -268,72 +553,6 @@ class ACF_Rest_Api {
 	}
 
 	/**
-	 * Check bidirectional target permissions before the REST callback runs.
-	 *
-	 * @since SCF 6.9.5
-	 *
-	 * @param mixed           $dispatch_result Result from an earlier dispatch filter.
-	 * @param WP_REST_Request $request         Current REST request.
-	 * @return mixed|WP_Error
-	 */
-	private function check_bidirectional_target_permissions( $dispatch_result, $request ) {
-		$data      = $request->get_param( 'acf' );
-		$route_id  = $this->request instanceof ACF_Rest_Request ? ( $this->request->get_url_param( 'child_id' ) ?? $this->request->get_url_param( 'id' ) ) : 0;
-		$object_id = $route_id ? ( $this->request->get_url_param( 'child_id' ) ? $request->get_param( 'child_id' ) : $request->get_param( 'id' ) ) : ( $this->request instanceof ACF_Rest_Request && 'user' === $this->request->object_type && 'me' === basename( $request->get_route() ) ? get_current_user_id() : 0 );
-		if ( null !== $dispatch_result || ! is_array( $data ) || ! ( $this->request instanceof ACF_Rest_Request ) || ! $this->request->object_type || ! in_array( $request->get_method(), array( 'POST', 'PUT', 'PATCH' ), true ) ) {
-			return $dispatch_result;
-		}
-
-		if ( ! acf_get_setting( 'enable_bidirection' ) ) {
-			return $dispatch_result;
-		}
-
-		$this->rest_update_plan = array(
-			'request'         => $request,
-			'field_cache'     => array(),
-			'allowed_updates' => array(),
-		);
-
-		$updates = $this->prepare_field_updates( $data, $object_id, $this->request->object_type, $this->request->object_sub_type );
-		foreach ( $updates as list( $field, $value ) ) {
-			foreach ( _scf_collect_bidirectional_destinations( $field, $value, $this->make_identifier( $object_id, $this->request->object_type ), $object_id ? null : array() ) as $destination ) {
-				if ( ! acf_current_user_can_edit_in_context( acf_decode_post_id( $destination ) ) ) {
-					return new WP_Error( 'acf_rest_cannot_update_bidirectional_target', __( 'Sorry, you are not allowed to update one or more bidirectional targets.', 'secure-custom-fields' ), array( 'status' => 403 ) );
-				}
-			}
-		}
-		$this->rest_update_plan['allowed_updates'] = array_map(
-			fn( $update ) => array( $update[0]['key'], $update[1], $update[2] ),
-			$updates
-		);
-		return $dispatch_result;
-	}
-
-	/**
-	 * Resolve incoming values against fields active for the REST object.
-	 *
-	 * @since SCF 6.9.5
-	 *
-	 * @param array   $data            Incoming ACF field values.
-	 * @param integer $object_id       Object ID, or zero for a create request.
-	 * @param string  $object_type     ACF object type.
-	 * @param string  $object_sub_type Post type, taxonomy, or user.
-	 * @return array Field, value, and submitted field name tuples.
-	 */
-	private function prepare_field_updates( $data, $object_id, $object_type, $object_sub_type ) {
-		$scope        = acf_extract_var( $data, '_acf_field_group_scope', array() );
-		$field_groups = $object_id ? $this->get_field_groups_by_id( $object_id, $object_type, $object_sub_type, $scope ) : array_filter( $this->get_field_groups_by_object_type( $object_type ), fn( $group ) => ! $scope || in_array( $group['key'], $scope, true ) );
-		$fields       = array();
-		foreach ( $field_groups as $field_group ) {
-			$fields = array_merge( $this->get_fields( $field_group, $object_id ), $fields );
-		}
-		$field_key_map = acf_extract_var( $data, '_acf_field_key_map', array() );
-		$data          = acf_allow_unfiltered_html() ? $data : wp_kses_post_deep( $data );
-		$updates       = array_map( fn( $field_name, $value ) => array( acf_search_fields( $field_key_map[ $field_name ] ?? $field_name, $fields ), $value, $field_name ), array_keys( $data ), $data );
-		return array_filter( $updates, fn( $update ) => $update[0] );
-	}
-
-	/**
 	 * Update any incoming field values for the given object. This method is not a part of any public API and is only
 	 * public as it is required by WordPress.
 	 *
@@ -369,7 +588,7 @@ class ACF_Rest_Api {
 		// Allow unrestricted update of fields by field key when saving via the WordPress admin. Admin mode will
 		// update fields using their field keys to lookup the field. The field lookup is not scoped to field groups
 		// located on the given object so any field can be updated. Given the field keys are not defined in the
-		// schema, core validation/sanitization are also bypassed.
+		// schema, core validation/sanitisation are also bypassed.
 		// if ( $this->is_admin_mode( $data ) ) {
 		// Loop through payload and save fields using field keys.
 		// foreach ( $data as $field_key => $value ) {
@@ -380,17 +599,82 @@ class ACF_Rest_Api {
 		//
 		// return true;
 		// }
-		$plan    = $this->rest_update_plan;
-		$updates = $this->prepare_field_updates( $data, $object_id, $object_type, $object_sub_type );
-		if ( is_array( $plan ) && $plan['request'] === $request && is_array( $plan['allowed_updates'] ) ) {
-			$updates = array_filter(
-				$updates,
-				fn( $update ) => in_array( array( $update[0]['key'], $update[1], $update[2] ), $plan['allowed_updates'], true )
-			);
+		// todo - consider/discuss handling this in the request object instead
+		// If the incoming data defines field group keys, extract it from the data. This is used to scope the
+		// field lookup in \ACF_Rest_Api::get_field_groups_by_id();
+		$field_group_scope = acf_extract_var( $data, '_acf_field_group_scope', array() );
+
+		// Get all field groups for the current object.
+		$field_groups = $this->get_field_groups_by_id( $object_id, $object_type, $object_sub_type, $field_group_scope );
+		if ( empty( $field_groups ) ) {
+			return true;
 		}
-		$this->rest_update_plan = null;
-		foreach ( $updates as $update ) {
-			acf_update_value( $update[1], $post_id, $update[0] );
+
+		// Collect all fields from matching field groups.
+		$all_fields = array();
+		foreach ( $field_groups as $field_group ) {
+			$fields = $this->get_fields( $field_group, $object_id );
+			if ( $fields ) {
+				$all_fields = array_merge( $fields, $all_fields );
+			}
+		}
+
+		if ( $all_fields ) {
+			// todo - consider/discuss handling this in the request object instead.
+			// If the incoming request has a map of field names to keys, extract it for use in the subsequent
+			// field search.
+			$field_key_map = acf_extract_var( $data, '_acf_field_key_map', array() );
+
+			// Sanitize field data for users without unfiltered_html capability.
+			if ( ! acf_allow_unfiltered_html() ) {
+				$data = acf_kses_post_deep( $data );
+			}
+
+			// Find the field matching each incoming field name. validate_rest_arg() looks fields up by name only, so
+			// validate each value again against the field it is saved to, such as a mapped key or a seamless clone.
+			$updates = array();
+			foreach ( $data as $param => $value ) {
+				$field_name = $param;
+
+				// If the field name has a key explicitly mapped to it, use the field key to find the field.
+				if ( isset( $field_key_map[ $field_name ] ) ) {
+					$field_name = $field_key_map[ $field_name ];
+				}
+
+				$field = acf_search_fields( $field_name, $all_fields );
+				if ( ! $field ) {
+					continue;
+				}
+
+				// The request schema only checked values sent under the field's own name.
+				if ( $param !== $field['name'] ) {
+					$valid = rest_validate_value_from_schema( $value, acf_get_field_rest_schema( $field ), $param );
+					if ( is_wp_error( $valid ) ) {
+						$valid->add_data( array( 'status' => 400 ) );
+						return $valid;
+					}
+				}
+
+				/** This filter is documented in includes/rest-api/class-acf-rest-api.php */
+				$valid = apply_filters( 'acf/validate_rest_value/type=' . $field['type'], true, $value, $field );
+				if ( true !== $valid ) {
+					/* translators: %s: field name */
+					$message = is_wp_error( $valid ) ? $valid->get_error_message() : sprintf( __( '%s is not valid.', 'secure-custom-fields' ), $param );
+
+					// Field validators don't set a status, so the REST server would answer 500.
+					return new WP_Error( 'rest_invalid_param', $message, array( 'status' => 400 ) );
+				}
+
+				$updates[] = array( $value, $field );
+			}
+
+			_acf_save_submitted_values(
+				function () use ( $updates, $post_id ) {
+					foreach ( $updates as list( $value, $field ) ) {
+						acf_update_value( $value, $post_id, $field );
+					}
+				}
+			);
 		}
 
 		return true;
@@ -584,21 +868,6 @@ class ACF_Rest_Api {
 	 * @return array
 	 */
 	private function get_fields( $field_group, $object_id = null ) {
-		$cache_context = array(
-			$field_group['key'] ?? $field_group['ID'] ?? null,
-			is_numeric( $object_id ) ? (string) $object_id : $object_id,
-			$this->request->object_type,
-			$this->request->object_sub_type,
-			$this->request->http_method,
-		);
-		if ( is_array( $this->rest_update_plan ) ) {
-			foreach ( $this->rest_update_plan['field_cache'] as $cached ) {
-				if ( $cached['context'] === $cache_context ) {
-					return $cached['fields'];
-				}
-			}
-		}
-
 		// Get all fields for this field group that are rest enabled.
 		$fields = array_filter(
 			acf_get_fields( $field_group ),
@@ -624,13 +893,6 @@ class ACF_Rest_Api {
 		 * @param array  $resource Contextual information about the current resource request.
 		 * @param string $http_method The HTTP method of the current request (GET, POST, PUT, PATCH, DELETE, OPTION, HEAD).
 		 */
-		$fields = (array) apply_filters( 'acf/rest/get_fields', $fields, $resource, $http_method );
-		if ( is_array( $this->rest_update_plan ) ) {
-			$this->rest_update_plan['field_cache'][] = array(
-				'context' => $cache_context,
-				'fields'  => $fields,
-			);
-		}
-		return $fields;
+		return (array) apply_filters( 'acf/rest/get_fields', $fields, $resource, $http_method );
 	}
 }

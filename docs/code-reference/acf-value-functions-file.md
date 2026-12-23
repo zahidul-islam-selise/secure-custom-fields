@@ -1,5 +1,16 @@
 # Acf Value Functions Global Functions
 
+## `scf_get_value_cache_key()`
+
+Returns the key a value is cached under in the "values" store.
+
+* Escapes ":" so a field named "link:escaped" can't share a key with the escaped value of "link".
+* @since SCF 6.9.12
+* @param integer|string $post_id    The post id.
+* @param string         $field_name The field name.
+* @param string         $format     Optional. Empty for the raw value, or "formatted" or "escaped".
+* @return string The cache key.
+
 ## `acf_get_reference()`
 
 acf_get_reference
@@ -10,6 +21,17 @@ acf_get_reference
 * @param   string $field_name The name of the field. eg 'sub_heading'.
 * @param mixed  $post_id    The post_id of which the value is saved against.
 * @return string The field key.
+
+## `scf_field_owns_stored_value()`
+
+Checks that the value stored under a field's name was saved by this field.
+
+* Values are stored by field name, so fields of the same name share one meta key. A field selected by key
+is found whatever the post_id is, and the stored reference says which field key saved the value.
+* @since SCF 6.9.11
+* @param array $field   The field array.
+* @param mixed $post_id The post_id of which the value is saved against.
+* @return boolean False if the stored reference names another field.
 
 ## `acf_get_value()`
 

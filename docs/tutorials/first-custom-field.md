@@ -70,12 +70,12 @@ In the **General** tab, you must define the following:
 
 Let’s say you want to create a group of fields for movie entries. Here's how you could configure it:
 
-| Field Label      | Field Name      | Field Type | Description                              |
-|------------------|------------------|------------|------------------------------------------|
-| Movie Title      | `movie_title`    | Text       | Stores the name of the movie             |
-| Director         | `director`       | Text       | Stores the name of the director          |
-| Release Year     | `release_year`   | Number     | Stores the year the movie was released   |
-| Poster Image     | `poster`         | Image      | Upload an image file for the movie poster |
+| Field Label  | Field Name     | Field Type | Description                               |
+| ------------ | -------------- | ---------- | ----------------------------------------- |
+| Movie Title  | `movie_title`  | Text       | Stores the name of the movie              |
+| Director     | `director`     | Text       | Stores the name of the director           |
+| Release Year | `release_year` | Number     | Stores the year the movie was released    |
+| Poster Image | `poster`       | Image      | Upload an image file for the movie poster |
 
 > 💡 These fields would be added one by one using the **Add Field** button, and each configured in the field editor panel.
 
@@ -161,6 +161,6 @@ While Secure Custom Fields makes it easier to manage and display custom fields w
 
 You can learn more about WordPress native custom fields here:
 
-👉 [WordPress Native Custom Fields](https://developer.wordpress.org/plugins/metadata/custom-fields/)
+👉 [WordPress Native Custom Fields](https://developer.wordpress.org/plugins/metadata/managing-post-metadata/)
 
 To access custom field values in your theme or plugin, use SCF functions you can learn more about SCF’s developer API in their official documentation.

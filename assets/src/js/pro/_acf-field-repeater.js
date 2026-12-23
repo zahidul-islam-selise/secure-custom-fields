@@ -716,7 +716,9 @@
 			const row_id = $row.data( 'id' );
 			const input_name = this.$el.find( '.acf-repeater-hidden-input:first' ).attr( 'name' );
 			const status_name = `${input_name}[${row_id}][acf_${status}]`;
-			const status_input = `<input type="hidden" class="acf-row-status" name="${status_name}" value="${data}" />`;
+			const status_input = `<input type="hidden" class="acf-row-status" name="${ acf.escAttr(
+				status_name
+			) }" value="${ acf.escAttr( data ) }" />`;
 
 			if ( ! $row.hasClass( 'acf-' + status ) ) {
 				$row.addClass( 'acf-' + status );
@@ -807,7 +809,7 @@
 
 			$.ajax(
 				{
-					url: ajaxurl,
+					url: acf.get( 'ajaxurl' ),
 					method: 'POST',
 					dataType: 'json',
 					data: ajaxData,

@@ -67,18 +67,20 @@ class Test_Blocks_Bindings extends BaseTestCase {
 				'title'    => 'Bindings Test Fields',
 				'fields'   => array(
 					array(
-						'key'   => 'field_bindings_text',
-						'name'  => 'bindings_text',
-						'label' => 'Text',
-						'type'  => 'text',
+						'key'               => 'field_bindings_text',
+						'name'              => 'bindings_text',
+						'label'             => 'Text',
+						'type'              => 'text',
+						'allow_in_bindings' => true,
 					),
 					array(
-						'key'      => 'field_bindings_select',
-						'name'     => 'bindings_select',
-						'label'    => 'Select',
-						'type'     => 'select',
-						'multiple' => 1,
-						'choices'  => array(
+						'key'               => 'field_bindings_select',
+						'name'              => 'bindings_select',
+						'label'             => 'Select',
+						'type'              => 'select',
+						'allow_in_bindings' => true,
+						'multiple'          => 1,
+						'choices'           => array(
 							'a' => 'Alpha',
 							'b' => 'Beta',
 						),
@@ -91,16 +93,83 @@ class Test_Blocks_Bindings extends BaseTestCase {
 						'allow_in_bindings' => false,
 					),
 					array(
-						'key'        => 'field_bindings_group',
-						'name'       => 'bindings_group',
-						'label'      => 'Group',
-						'type'       => 'group',
-						'sub_fields' => array(
+						'key'               => 'field_bindings_relationship',
+						'name'              => 'bindings_relationship',
+						'label'             => 'Relationship',
+						'type'              => 'relationship',
+						'allow_in_bindings' => true,
+						'post_type'         => array( 'post' ),
+						'return_format'     => 'object',
+					),
+					array(
+						'key'               => 'field_bindings_link',
+						'name'              => 'bindings_link',
+						'label'             => 'Link',
+						'type'              => 'link',
+						'allow_in_bindings' => true,
+						'return_format'     => 'array',
+					),
+					array(
+						'key'               => 'field_bindings_page_link',
+						'name'              => 'bindings_page_link',
+						'label'             => 'Page Link',
+						'type'              => 'page_link',
+						'allow_in_bindings' => true,
+						'post_type'         => array(),
+						'allow_archives'    => 1,
+						'multiple'          => 0,
+					),
+					array(
+						'key'               => 'field_bindings_page_links',
+						'name'              => 'bindings_page_links',
+						'label'             => 'Page Links',
+						'type'              => 'page_link',
+						'allow_in_bindings' => true,
+						'post_type'         => array(),
+						'allow_archives'    => 1,
+						'multiple'          => 1,
+					),
+					array(
+						'key'   => 'field_bindings_no_flag',
+						'name'  => 'bindings_no_flag',
+						'label' => 'Text Without Flag',
+						'type'  => 'text',
+					),
+					array(
+						'key'               => 'field_bindings_group',
+						'name'              => 'bindings_group',
+						'label'             => 'Group',
+						'type'              => 'group',
+						'allow_in_bindings' => true,
+						'sub_fields'        => array(
 							array(
 								'key'   => 'field_bindings_group_inner',
 								'name'  => 'inner',
 								'label' => 'Inner',
 								'type'  => 'text',
+							),
+						),
+					),
+					array(
+						'key'     => 'field_bindings_flex',
+						'name'    => 'bindings_flex',
+						'label'   => 'Flexible Content',
+						'type'    => 'flexible_content',
+						'layouts' => array(
+							'layout_bindings_flex' => array(
+								'key'        => 'layout_bindings_flex',
+								'name'       => 'row',
+								'label'      => 'Row',
+								'display'    => 'block',
+								'sub_fields' => array(
+									array(
+										'key'   => 'field_bindings_flex_text',
+										'name'  => 'text',
+										'label' => 'Text',
+										'type'  => 'text',
+										'allow_in_bindings' => true,
+									),
+								),
 							),
 						),
 					),
@@ -136,7 +205,7 @@ class Test_Blocks_Bindings extends BaseTestCase {
 		}
 
 		acf_remove_local_field_group( 'group_blocks_bindings' );
-		foreach ( array( 'field_bindings_text', 'field_bindings_select', 'field_bindings_private', 'field_bindings_group', 'field_bindings_group_inner' ) as $key ) {
+		foreach ( array( 'field_bindings_text', 'field_bindings_select', 'field_bindings_private', 'field_bindings_relationship', 'field_bindings_link', 'field_bindings_page_link', 'field_bindings_page_links', 'field_bindings_no_flag', 'field_bindings_group', 'field_bindings_group_inner', 'field_bindings_flex', 'field_bindings_flex_text' ) as $key ) {
 			acf_remove_local_field( $key );
 		}
 
@@ -153,16 +222,31 @@ class Test_Blocks_Bindings extends BaseTestCase {
 	 * format values with so their filters exist.
 	 */
 	private function ensure_field_type_filters() {
-		if ( has_filter( 'acf/format_value/type=select' ) ) {
+		if ( has_filter( 'acf/format_value/type=select' ) && has_filter( 'acf/format_value/type=relationship' ) && has_filter( 'acf/load_value/type=flexible_content' ) && has_filter( 'acf/format_value/type=page_link' ) ) {
 			return;
 		}
 
-		foreach ( array( 'select', 'group' ) as $type ) {
+		foreach ( array( 'select', 'group', 'relationship', 'flexible_content', 'link', 'page_link' ) as $type ) {
 			$instance = acf_get_field_type( $type );
 			if ( $instance instanceof acf_field ) {
 				acf_register_field_type( get_class( $instance ) );
 			}
 		}
+	}
+
+	/**
+	 * Expands the Relationship field to post objects. Its own query needs a database,
+	 * which WorDBless does not provide.
+	 */
+	private function expand_relationship_without_query() {
+		add_filter(
+			'acf/format_value/key=field_bindings_relationship',
+			static function ( $value, $post_id ) {
+				return array_map( 'get_post', (array) get_post_meta( $post_id, 'bindings_relationship', true ) );
+			},
+			20,
+			2
+		);
 	}
 
 	/**
@@ -259,6 +343,63 @@ class Test_Blocks_Bindings extends BaseTestCase {
 	}
 
 	/**
+	 * A bound value of post objects outputs nothing, rather than any of the posts' data.
+	 */
+	public function test_get_value_outputs_nothing_for_post_objects() {
+		$protected = wp_insert_post(
+			array(
+				'post_type'     => 'post',
+				'post_title'    => 'Protected target',
+				'post_content'  => 'Protected body',
+				'post_status'   => 'publish',
+				'post_password' => 'bindings-secret',
+			)
+		);
+		$public    = wp_insert_post(
+			array(
+				'post_type'    => 'post',
+				'post_title'   => 'Public target',
+				'post_content' => 'Public body',
+				'post_status'  => 'publish',
+			)
+		);
+		update_field( 'bindings_relationship', array( $protected, $public ), $this->post_id );
+		acf_get_store( 'values' )->reset();
+		$this->expand_relationship_without_query();
+		wp_set_current_user( 0 );
+
+		$bindings = $this->register_source();
+
+		$this->assertNull( $bindings->get_value( array( 'key' => 'field_bindings_relationship' ), $this->get_block_instance(), 'content' ) );
+	}
+
+	/**
+	 * Field values of a password-protected post stay hidden until the password is entered.
+	 */
+	public function test_get_value_hides_values_of_password_protected_posts() {
+		update_field( 'bindings_text', 'Locked value', $this->post_id );
+		wp_update_post(
+			array(
+				'ID'            => $this->post_id,
+				'post_password' => 'bindings-secret',
+			)
+		);
+		$GLOBALS['post'] = get_post( $this->post_id ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		acf_get_store( 'values' )->reset();
+
+		$bindings = $this->register_source();
+		$block    = $this->get_block_instance();
+
+		$this->assertSame( '', $bindings->get_value( array( 'key' => 'field_bindings_text' ), $block, 'content' ) );
+
+		add_filter( 'post_password_required', '__return_false' );
+		$unlocked = $bindings->get_value( array( 'key' => 'field_bindings_text' ), $block, 'content' );
+		remove_filter( 'post_password_required', '__return_false' );
+
+		$this->assertSame( 'Locked value', $unlocked );
+	}
+
+	/**
 	 * Test missing or invalid source attributes.
 	 */
 	public function test_get_value_handles_missing_or_unknown_keys() {
@@ -340,6 +481,74 @@ class Test_Blocks_Bindings extends BaseTestCase {
 	}
 
 	/**
+	 * A field that isn't allowed in bindings isn't formatted, so shortcodes in its value don't run.
+	 */
+	public function test_get_value_does_not_format_a_disallowed_field() {
+		update_field( 'bindings_private', 'Private value', $this->post_id );
+		acf_get_store( 'values' )->reset();
+
+		$formatted = 0;
+		$count     = static function ( $value ) use ( &$formatted ) {
+			++$formatted;
+			return $value;
+		};
+		add_filter( 'acf/format_value/key=field_bindings_private', $count );
+
+		$bindings = $this->register_source();
+		$bindings->get_value( array( 'key' => 'field_bindings_private' ), $this->get_block_instance(), 'content' );
+
+		remove_filter( 'acf/format_value/key=field_bindings_private', $count );
+
+		$this->assertSame( 0, $formatted );
+	}
+
+	/**
+	 * Test that local fields without allow_in_bindings return nothing on the front end.
+	 */
+	public function test_get_value_defaults_local_fields_to_disallowed() {
+		update_field( 'bindings_no_flag', 'Blocked value', $this->post_id );
+		acf_get_store( 'values' )->reset();
+
+		$bindings = $this->register_source();
+		$block    = $this->get_block_instance();
+
+		$this->assertSame(
+			'',
+			$bindings->get_value( array( 'key' => 'field_bindings_no_flag' ), $block, 'content' )
+		);
+
+		$was_preview                     = $GLOBALS['wp_query']->is_preview;
+		$GLOBALS['wp_query']->is_preview = true;
+
+		try {
+			$message = $bindings->get_value( array( 'key' => 'field_bindings_no_flag' ), $block, 'content' );
+			$this->assertStringContainsString( 'Allow Access to Value in Editor UI', $message );
+			$this->assertStringContainsString( 'allow_in_bindings', $message );
+		} finally {
+			$GLOBALS['wp_query']->is_preview = $was_preview;
+		}
+	}
+
+	/**
+	 * Test that a field selected by key doesn't output a value the current post stores for another field of the same name.
+	 */
+	public function test_get_value_skips_value_of_another_field_with_the_same_name() {
+		$bindings = $this->register_source();
+		$block    = $this->get_block_instance();
+
+		// Meta saved by another field of the same name.
+		update_post_meta( $this->post_id, 'bindings_text', 'Private value' );
+		update_post_meta( $this->post_id, '_bindings_text', 'field_bindings_private' );
+		acf_get_store( 'values' )->reset();
+		$this->assertSame( '', $bindings->get_value( array( 'key' => 'field_bindings_text' ), $block, 'content' ) );
+
+		// Meta saved by the selected field.
+		update_field( 'field_bindings_text', 'Own value', $this->post_id );
+		acf_get_store( 'values' )->reset();
+		$this->assertSame( 'Own value', $bindings->get_value( array( 'key' => 'field_bindings_text' ), $block, 'content' ) );
+	}
+
+	/**
 	 * Test that field types without bindings support return nothing on the front end.
 	 */
 	public function test_get_value_unsupported_field_type() {
@@ -376,6 +585,175 @@ class Test_Blocks_Bindings extends BaseTestCase {
 		$this->assertSame(
 			'Original|field_bindings_text|content',
 			$bindings->get_value( array( 'key' => 'field_bindings_text' ), $block, 'content' )
+		);
+	}
+
+	/**
+	 * Test that the sub fields of a disabled Flexible Content layout cannot be bound by name.
+	 */
+	public function test_get_value_hides_sub_fields_of_disabled_layouts() {
+		update_field(
+			'field_bindings_flex',
+			array(
+				array(
+					'acf_fc_layout'          => 'row',
+					'acf_fc_layout_disabled' => 1,
+					'text'                   => 'Disabled row',
+				),
+				array(
+					'acf_fc_layout' => 'row',
+					'text'          => 'Enabled row',
+				),
+			),
+			$this->post_id
+		);
+		acf_get_store( 'values' )->reset();
+
+		$bindings = $this->register_source();
+		$block    = $this->get_block_instance();
+
+		$this->assertSame(
+			'',
+			$bindings->get_value( array( 'key' => 'bindings_flex_0_text' ), $block, 'content' )
+		);
+		$this->assertSame(
+			'Enabled row',
+			$bindings->get_value( array( 'key' => 'bindings_flex_1_text' ), $block, 'content' )
+		);
+	}
+
+	/**
+	 * Link and Page Link fields that link to a post the visitor can't read output nothing.
+	 */
+	public function test_get_value_hides_links_to_unreadable_posts() {
+		$private = wp_insert_post(
+			array(
+				'post_title'  => 'Private target',
+				'post_status' => 'private',
+			)
+		);
+		$draft   = wp_insert_post(
+			array(
+				'post_title'  => 'Draft target',
+				'post_status' => 'draft',
+			)
+		);
+		$this->load_page_link_posts_without_query();
+		wp_set_current_user( 0 );
+
+		$bindings = $this->register_source();
+		$block    = $this->get_block_instance();
+
+		$targets = array(
+			'bindings_link'      => $private,
+			'bindings_page_link' => $draft,
+		);
+		foreach ( $targets as $name => $target ) {
+			// A Link field stored a bare post ID in its old format.
+			update_post_meta( $this->post_id, $name, (string) $target );
+			update_post_meta( $this->post_id, "_{$name}", "field_{$name}" );
+
+			foreach ( array( 'content', 'url', 'title' ) as $attribute ) {
+				acf_get_store( 'values' )->reset();
+				$this->assertSame( '', $bindings->get_value( array( 'key' => $name ), $block, $attribute ), "{$name} {$attribute}" );
+			}
+		}
+	}
+
+	/**
+	 * Links to posts the visitor can read, typed-in links and archive URLs keep their output.
+	 */
+	public function test_get_value_keeps_readable_links() {
+		$public = wp_insert_post(
+			array(
+				'post_title'  => 'Public target',
+				'post_status' => 'publish',
+			)
+		);
+		$this->load_page_link_posts_without_query();
+		wp_set_current_user( 0 );
+
+		$bindings = $this->register_source();
+		$block    = $this->get_block_instance();
+
+		update_post_meta( $this->post_id, 'bindings_link', (string) $public );
+		update_post_meta( $this->post_id, '_bindings_link', 'field_bindings_link' );
+		$this->assertSame( 'Public target', $bindings->get_value( array( 'key' => 'bindings_link' ), $block, 'title' ) );
+		acf_get_store( 'values' )->reset();
+		$this->assertSame( get_permalink( $public ), $bindings->get_value( array( 'key' => 'bindings_link' ), $block, 'url' ) );
+
+		// A title that looks like a post ID isn't one.
+		update_field(
+			'bindings_link',
+			array(
+				'title'  => (string) $public,
+				'url'    => 'https://example.com/',
+				'target' => '',
+			),
+			$this->post_id
+		);
+		acf_get_store( 'values' )->reset();
+		$this->assertSame( 'https://example.com/', $bindings->get_value( array( 'key' => 'bindings_link' ), $block, 'url' ) );
+
+		update_post_meta( $this->post_id, 'bindings_page_link', (string) $public );
+		update_post_meta( $this->post_id, '_bindings_page_link', 'field_bindings_page_link' );
+		acf_get_store( 'values' )->reset();
+		$this->assertSame( get_permalink( $public ), $bindings->get_value( array( 'key' => 'bindings_page_link' ), $block, 'url' ) );
+
+		update_post_meta( $this->post_id, 'bindings_page_link', 'https://example.org/archive/' );
+		acf_get_store( 'values' )->reset();
+		$this->assertSame( 'https://example.org/archive/', $bindings->get_value( array( 'key' => 'bindings_page_link' ), $block, 'url' ) );
+	}
+
+	/**
+	 * A multiple Page Link outputs nothing when any of its posts can't be read, and its links otherwise.
+	 * IDs of posts that no longer exist are skipped, as before.
+	 */
+	public function test_get_value_checks_every_post_of_a_multiple_page_link() {
+		$public  = wp_insert_post(
+			array(
+				'post_title'  => 'Public target',
+				'post_status' => 'publish',
+			)
+		);
+		$private = wp_insert_post(
+			array(
+				'post_title'  => 'Private target',
+				'post_status' => 'private',
+			)
+		);
+		$deleted = wp_insert_post( array( 'post_title' => 'Deleted target' ) );
+		wp_delete_post( $deleted, true );
+		$this->load_page_link_posts_without_query();
+		wp_set_current_user( 0 );
+
+		$bindings = $this->register_source();
+		$block    = $this->get_block_instance();
+		$archive  = 'https://example.org/archive/';
+		update_post_meta( $this->post_id, '_bindings_page_links', 'field_bindings_page_links' );
+
+		update_post_meta( $this->post_id, 'bindings_page_links', array( $archive, (string) $public, (string) $private ) );
+		$this->assertSame( '', $bindings->get_value( array( 'key' => 'bindings_page_links' ), $block, 'content' ) );
+
+		update_post_meta( $this->post_id, 'bindings_page_links', array( $archive, (string) $public, (string) $deleted ) );
+		acf_get_store( 'values' )->reset();
+		$this->assertSame( wp_json_encode( array( $archive, get_permalink( $public ) ) ), $bindings->get_value( array( 'key' => 'bindings_page_links' ), $block, 'content' ) );
+	}
+
+	/**
+	 * Loads the posts a Page Link field asks for directly. Its own query needs a database,
+	 * which WorDBless does not provide.
+	 */
+	private function load_page_link_posts_without_query() {
+		add_filter(
+			'posts_pre_query',
+			static function ( $posts, $query ) {
+				$ids = $query->get( 'post__in' );
+
+				return $ids ? array_values( array_filter( array_map( 'get_post', $ids ) ) ) : $posts;
+			},
+			10,
+			2
 		);
 	}
 

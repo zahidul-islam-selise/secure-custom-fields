@@ -90,12 +90,68 @@ Returns a block type for the given name.
 * @param   string $name The block type name.
 * @return (array|null)
 
+## `acf_blocks_allow_dangerous_preview_scripts()`
+
+Returns true if inline `<script>` tags in block preview HTML may run in the block editor for all ACF blocks.
+
+* Preview HTML can contain field values entered by other, possibly lower-privileged, users, so inline scripts are
+disabled by default. Individual block types can opt in with `allow_dangerous_preview_scripts` in
+acf_register_block_type(), or `allowDangerousPreviewScripts` under the `acf` key in block.json. Enqueueing scripts
+with the block and using the `render_block_preview` JS action is the recommended alternative.
+* @since SCF 6.9.10
+* @return boolean
+
 ## `acf_remove_block_type()`
 
 Removes a block type for the given name.
 
 * @since   ACF 5.7.12
 * @param   string $name The block type name.
+* @return void
+
+## `acf_get_legacy_version_block_types()`
+
+Returns registered block types that are still explicitly on a legacy
+version (block version 2 or earlier), keyed by block name.
+
+* On WP 7.1+, blocks without an explicit version default to V3, so any
+registered block still reporting a version of 2 or lower has been
+deliberately pinned to a legacy version (via block.json `blockVersion`,
+`acf_register_block_type()`, or the `acf/blocks/default_block_version`
+filter).
+* @since SCF 6.9.6
+* @return array An array of block titles keyed by block name.
+
+## `acf_get_legacy_block_version_notice_option()`
+
+Returns the site-wide dismissal option name for a legacy block notice context.
+
+* @since SCF 6.9.6
+* @param string $context The notice context: 'pre_upgrade' or 'post_upgrade'.
+* @return string The option name used to store the dismissal.
+
+## `acf_maybe_show_legacy_block_version_notice()`
+
+Displays an admin notice on SCF admin screens when the site still has
+blocks explicitly registered as a legacy version (V2 or earlier).
+
+* Two variants are shown depending on the WordPress version:
+* On WP 7.1+ ("post_upgrade"): the editor is now always iframed, so the
+legacy V2 in-canvas edit form is already gone and fields appear in the
+sidebar. This has already happened.
+* On WP < 7.1 ("pre_upgrade"): a heads-up that updating to 7.1 will move
+those fields to the sidebar, so the blocks should be migrated first.
+
+* The notice lists the affected blocks, is only shown to administrators, and
+each variant can be dismissed permanently for the whole site independently.
+* @since SCF 6.9.6
+* @return void
+
+## `acf_dismiss_legacy_block_version_notice()`
+
+Permanently dismisses a legacy block version notice for the entire site.
+
+* @since SCF 6.9.6
 * @return void
 
 ## `acf_get_block_type_default_attributes()`
@@ -200,6 +256,58 @@ Renders the block HTML.
 * @param array    $context    The block context array.
 * @return void|string
 
+## `_acf_get_block_reader()`
+
+The internal ACF function to return the user whose read access is checked for an ACF Block's
+relational field values while it renders.
+
+* Editing previews and previews of posts can show data the current user has just entered, so they're
+checked against the current user.
+* Otherwise, blocks saved in a post or synced pattern were saved by someone who can edit it, so they're
+checked against its author, wherever its content is shown, such as on the front end or in the REST API.
+Posts the author picked show to every visitor, and posts they couldn't have picked are left out, even if
+an editor published the post without noticing them. Posts that an editor picked for another user's post,
+and that the author can't read, are left out too.
+* Blocks rendered by a synced pattern are saved in the pattern, and other blocks rendered by `the_content`
+are saved in the current post. Posts whose content is shown inside a synced pattern, such as by a Query
+Loop in the pattern, are treated as part of the pattern.
+* Blocks that aren't saved in a post or synced pattern are checked against the current user if they're
+rendered in the admin, by AJAX or by a REST API endpoint, such as the block renderer, which can render
+any data. On the front end, they're in places like template parts and widgets, which only users who can
+edit the theme can change, so they aren't checked.
+* @since ACF 6.8.11
+* @param boolean $is_preview Whether the block is being rendered for an editing preview.
+* @return WP_User|false The user, or false if the block's values aren't checked.
+
+## `_acf_start_rest_block_render()`
+
+The internal ACF function to record that a REST API endpoint has started handling a request, so blocks
+it renders that aren't saved in a post are checked against the current user.
+
+* @since ACF 6.8.11
+* @param mixed $response The response, or an error.
+* @return mixed The unchanged response.
+
+## `_acf_end_rest_block_render()`
+
+The internal ACF function to record that a REST API endpoint has finished handling a request.
+
+* @since ACF 6.8.11
+* @param mixed $response The response, or an error.
+* @return mixed The unchanged response.
+
+## `_acf_track_synced_pattern()`
+
+The internal ACF function to record that blocks rendered by a synced pattern are saved in the pattern,
+by wrapping the render callback of the `core/block` block type.
+
+* A synced pattern renders its blocks by rendering its own block instance again, so the `render_block`
+filter runs twice for it and can't be used to find where the pattern ends.
+* @since ACF 6.8.11
+* @param array  $args       The block type's arguments.
+* @param string $block_type The block type's name.
+* @return array The block type's arguments.
+
 ## `scf_path_has_stream_wrapper()`
 
 Checks if a path uses a PHP stream wrapper, such as `phar://` or `php://`.
@@ -280,6 +388,23 @@ Callback used in preg_replace to modify ACF Block comment.
 
 * @since   ACF 5.7.13
 * @param   array $matches The preg matches.
+* @return string
+
+## `acf_pre_kses_normalize_block_data()`
+
+Encodes bare ampersands in SCF block data before kses filters block attributes.
+
+* Runs before core's wp_pre_kses_block_attributes(), as WordPress 7.2's kses saves "&section=" as "&sect;ion=".
+* @since 6.9.13
+* @param string $content Content to be run through kses.
+* @return string
+
+## `acf_pre_kses_normalize_block_data_callback()`
+
+Callback used in preg_replace to encode bare ampersands in an SCF block comment's data.
+
+* @since 6.9.13
+* @param array $matches The preg matches.
 * @return string
 
 ## `acf_get_block_id()`
@@ -382,13 +507,28 @@ Loads ACF field values from the post meta if the block is configured to do so.
 * @param integer $post_id The ID of the post to retrieve meta from.
 * @return array
 
+## `_acf_record_block_meta_edit_permission()`
+
+Records whether the current user can edit a post before an update is written, while block meta
+values are waiting to be saved.
+
+* Saving can take away the permission to edit the post, for example when a role that can publish
+but not edit published posts publishes its own draft. Core checked the permission before the
+write, so acf_save_block_meta_values() accepts it too.
+* @since SCF 6.9.11
+@access private
+* @param integer $post_id The ID of the post being updated.
+* @return void
+
 ## `acf_save_block_meta_values()`
 
 Stores ACF field values in post meta for any blocks configured to do so.
 
 * @since ACF 6.3
+* @since SCF 6.9.11 Only saves for users who could write the post, or from a trusted context.
 * @param integer $post_id The ID of the post being saved.
 * @param WP_Post $post    The post object.
+* @param boolean $update  Whether this is an update of an existing post.
 * @return void
 
 ## `acf_get_block_meta_values_to_save()`
@@ -397,8 +537,50 @@ Iterates over blocks in post content and retrieves values
 that need to be saved to post meta.
 
 * @since ACF 6.3
-* @param string $content The content saved for the post.
+* @since ACF 6.8.11 Restricts each block's values to its own fields, keyed by field key.
+* @param string         $content The content saved for the post.
+* @param integer|string $post_id The post being saved.
 * @return array An array containing the field values that need to be saved.
+
+## `acf_filter_block_meta_values()`
+
+Restricts a post meta block's values to the fields of the field groups located on the block.
+
+* Block meta values come from post content, which anyone who can edit the post controls, rather
+than from a rendered form, so they are matched by location only. Values arrive keyed by field
+key or, as loaded by acf_add_block_meta_values(), by field name with `_{name}` key references.
+Names are mapped to the block's own fields so they can't resolve to a field with the same name
+elsewhere. Values for seamless clone sub fields are nested under the clone's key, as the clone
+field saves them (as in $_POST['acf']).
+* @since ACF 6.8.11
+* @param string         $block_name The block type name.
+* @param mixed          $values     The block's values.
+* @param integer|string $post_id    The post being saved.
+* @return array The allowed values, keyed by top-level field key.
+
+## `_acf_set_block_meta_value()`
+
+Adds a block field's value to the values to save, under the field's top-level key.
+
+* Seamless clone sub field values are nested under the clone's key, as the clone field saves them.
+* @since ACF 6.8.11
+@access private
+* @param array $keyed_values The values to save, keyed by top-level field key.
+* @param array $field        The field array.
+* @param mixed $value        The field's value.
+* @return void
+
+## `_acf_get_seamless_clone_path()`
+
+Returns the sub field keys from a seamless clone down to one of its (possibly nested) sub fields.
+
+* The acf_get_fields() function flattens seamless clones of seamless clones to their innermost fields; this finds the
+intermediate clones between the outer clone and such a field.
+* @since ACF 6.8.11
+@access private
+* @param array  $clone_field The clone field.
+* @param string $key         The sub field's key.
+* @return array The keys from the clone's direct sub field to the field, or an empty array if not found.
 
 ## `acf_inline_toolbar_editing_attrs()`
 

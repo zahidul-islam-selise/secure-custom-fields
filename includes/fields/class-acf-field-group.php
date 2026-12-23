@@ -391,7 +391,7 @@ if ( ! class_exists( 'acf_field__group' ) ) :
 			);
 
 			?>
-			<div class="acf-field acf-field-setting-sub_fields" data-setting="group" data-name="sub_fields">
+			<div class="acf-field acf-field-setting-sub_fields" scf-field data-setting="group" data-name="sub_fields">
 				<div class="acf-label">
 					<label><?php esc_html_e( 'Sub Fields', 'secure-custom-fields' ); ?></label>
 				</div>
@@ -449,8 +449,11 @@ if ( ! class_exists( 'acf_field__group' ) ) :
 			// loop
 			foreach ( $field['sub_fields'] as $sub_field ) {
 
-				// get sub field
+				// get sub field (accept the same inputs as update_value: key, then name)
 				$k = $sub_field['key'];
+				if ( ! isset( $value[ $k ] ) && isset( $value[ $sub_field['_name'] ] ) ) {
+					$k = $sub_field['_name'];
+				}
 
 				// bail early if value not set (conditional logic?)
 				if ( ! isset( $value[ $k ] ) ) {

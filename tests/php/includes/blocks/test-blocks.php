@@ -218,6 +218,237 @@ class Test_Blocks extends BaseTestCase {
 	}
 
 	/**
+	 * Test the InnerBlocks default_block and direct_insert settings in acf_validate_block_type().
+	 */
+	public function test_validate_block_type_inner_blocks_settings() {
+		$defaults = acf_validate_block_type( array( 'name' => 'inner-defaults' ) );
+		$this->assertSame( array(), $defaults['default_block'] );
+		$this->assertFalse( $defaults['direct_insert'] );
+
+		// A block name string is normalized to the array InnerBlocks expects.
+		$string_default = acf_validate_block_type(
+			array(
+				'name'          => 'inner-string',
+				'default_block' => 'core/heading',
+				'direct_insert' => true,
+			)
+		);
+		$this->assertSame( array( 'name' => 'core/heading' ), $string_default['default_block'] );
+		$this->assertTrue( $string_default['direct_insert'] );
+
+		// Arrays are left as they are.
+		$array_default = acf_validate_block_type(
+			array(
+				'name'          => 'inner-array',
+				'default_block' => array(
+					'name'       => 'core/paragraph',
+					'attributes' => array( 'content' => 'Hi' ),
+				),
+			)
+		);
+		$this->assertSame(
+			array(
+				'name'       => 'core/paragraph',
+				'attributes' => array( 'content' => 'Hi' ),
+			),
+			$array_default['default_block']
+		);
+
+		// An empty string is not turned into a block name.
+		$empty_default = acf_validate_block_type(
+			array(
+				'name'          => 'inner-empty',
+				'default_block' => '',
+			)
+		);
+		$this->assertSame( '', $empty_default['default_block'] );
+	}
+
+	/**
+	 * Test the block.json mappings for the placeholder, InnerBlocks and preview script settings.
+	 */
+	public function test_handle_json_block_registration_maps_new_settings() {
+		$this->block_names[] = 'acf/json-new-settings';
+
+		$settings = acf_handle_json_block_registration(
+			array(),
+			array(
+				'name'  => 'acf/json-new-settings',
+				'title' => 'JSON New Settings',
+				'file'  => '/tmp/scf-test-json-new/block.json',
+				'acf'   => array(
+					'renderTemplate'               => 'template.php',
+					'placeholderButtonText'        => 'Set up',
+					'defaultBlock'                 => array( 'name' => 'core/heading' ),
+					'directInsert'                 => true,
+					'allowDangerousPreviewScripts' => true,
+				),
+			)
+		);
+
+		$this->assertSame( 'Set up', $settings['placeholder_button_text'] );
+		$this->assertSame( array( 'name' => 'core/heading' ), $settings['default_block'] );
+		$this->assertTrue( $settings['direct_insert'] );
+		$this->assertTrue( $settings['allow_dangerous_preview_scripts'] );
+	}
+
+	/**
+	 * Test that block attributes can never turn on preview scripts in acf_prepare_block().
+	 */
+	public function test_prepare_block_protects_allow_dangerous_preview_scripts() {
+		$this->register_block(
+			array(
+				'name'            => 'preview-scripts-off',
+				'title'           => 'Preview Scripts Off',
+				'render_template' => 'template.php',
+			)
+		);
+		$this->register_block(
+			array(
+				'name'                            => 'preview-scripts-on',
+				'title'                           => 'Preview Scripts On',
+				'render_template'                 => 'template.php',
+				'allow_dangerous_preview_scripts' => true,
+			)
+		);
+
+		$prepared_off = acf_prepare_block(
+			array(
+				'name'                            => 'acf/preview-scripts-off',
+				'id'                              => 'scripts-off',
+				'allow_dangerous_preview_scripts' => true,
+			)
+		);
+		$this->assertArrayNotHasKey( 'allow_dangerous_preview_scripts', $prepared_off );
+
+		$prepared_on = acf_prepare_block(
+			array(
+				'name'                            => 'acf/preview-scripts-on',
+				'id'                              => 'scripts-on',
+				'allow_dangerous_preview_scripts' => false,
+			)
+		);
+		$this->assertTrue( $prepared_on['allow_dangerous_preview_scripts'] );
+	}
+
+	/**
+	 * Test that block attributes can't turn on auto inline editing or change the block version in acf_prepare_block().
+	 */
+	public function test_prepare_block_protects_inline_editing_settings() {
+		$this->register_block(
+			array(
+				'name'              => 'inline-editing-off',
+				'title'             => 'Inline Editing Off',
+				'render_template'   => 'template.php',
+				'acf_block_version' => 2,
+			)
+		);
+
+		$prepared = acf_prepare_block(
+			array(
+				'name'                => 'acf/inline-editing-off',
+				'id'                  => 'inline-editing-off',
+				'auto_inline_editing' => true,
+				'acf_block_version'   => 3,
+			)
+		);
+
+		$this->assertEmpty( $prepared['auto_inline_editing'] ?? false );
+		$this->assertSame( 2, $prepared['acf_block_version'] );
+	}
+
+	/**
+	 * Test the acf/blocks/allow_dangerous_preview_scripts filter.
+	 */
+	public function test_blocks_allow_dangerous_preview_scripts_filter() {
+		$this->assertFalse( acf_blocks_allow_dangerous_preview_scripts() );
+
+		add_filter( 'acf/blocks/allow_dangerous_preview_scripts', '__return_true' );
+		$this->assertTrue( acf_blocks_allow_dangerous_preview_scripts() );
+		remove_filter( 'acf/blocks/allow_dangerous_preview_scripts', '__return_true' );
+
+		// Truthy non-boolean values are cast.
+		$return_one = static function () {
+			return 1;
+		};
+		add_filter( 'acf/blocks/allow_dangerous_preview_scripts', $return_one );
+		$this->assertTrue( acf_blocks_allow_dangerous_preview_scripts() );
+		remove_filter( 'acf/blocks/allow_dangerous_preview_scripts', $return_one );
+	}
+
+	/**
+	 * Test the block type data acf_enqueue_block_assets() localizes for the editor.
+	 */
+	public function test_enqueue_block_assets_localizes_block_settings() {
+		$this->register_block(
+			array(
+				'name'                            => 'enqueue-custom-text',
+				'title'                           => 'Enqueue Custom Text',
+				'render_template'                 => 'template.php',
+				'placeholder_button_text'         => '<b>Set up</b> & go',
+				'expanded_editor_button_text'     => '<img src=x onerror=alert(1)>Open & edit',
+				'allow_dangerous_preview_scripts' => '0',
+			)
+		);
+		$this->register_block(
+			array(
+				'name'                            => 'enqueue-default-text',
+				'title'                           => 'Enqueue Default Text',
+				'render_template'                 => 'template.php',
+				'allow_dangerous_preview_scripts' => true,
+			)
+		);
+
+		$filter_placeholder = static function () {
+			return '<em>Configure</em>';
+		};
+		add_filter( 'acf/blocks/default_placeholder_button_text', $filter_placeholder );
+
+		$assets        = acf_get_instance( 'ACF_Assets' );
+		$original_data = $assets->data;
+
+		acf_enqueue_block_assets();
+		$data = $assets->data;
+
+		$assets->data = $original_data;
+		remove_filter( 'acf/blocks/default_placeholder_button_text', $filter_placeholder );
+
+		$this->assertFalse( $data['allowDangerousPreviewScriptsInBlocks'] );
+
+		$block_types = array_column( $data['blockTypes'], null, 'name' );
+		$custom      = $block_types['acf/enqueue-custom-text'];
+		$default     = $block_types['acf/enqueue-default-text'];
+
+		// Button labels are stripped of tags and escaped; the block setting beats the filter.
+		$this->assertSame( 'Set up &amp; go', $custom['placeholder_button_text'] );
+		$this->assertSame( 'Open &amp; edit', $custom['expanded_editor_button_text'] );
+		$this->assertSame( 'Configure', $default['placeholder_button_text'] );
+		$this->assertSame( '', $default['expanded_editor_button_text'] );
+
+		// The preview scripts flag is cast to a boolean.
+		$this->assertFalse( $custom['allow_dangerous_preview_scripts'] );
+		$this->assertTrue( $default['allow_dangerous_preview_scripts'] );
+	}
+
+	/**
+	 * Test that acf_enqueue_block_assets() localizes the site-wide preview scripts filter.
+	 */
+	public function test_enqueue_block_assets_localizes_global_preview_scripts_flag() {
+		add_filter( 'acf/blocks/allow_dangerous_preview_scripts', '__return_true' );
+
+		$assets        = acf_get_instance( 'ACF_Assets' );
+		$original_data = $assets->data;
+
+		acf_enqueue_block_assets();
+		$data = $assets->data;
+
+		$assets->data = $original_data;
+		remove_filter( 'acf/blocks/allow_dangerous_preview_scripts', '__return_true' );
+
+		$this->assertTrue( $data['allowDangerousPreviewScriptsInBlocks'] );
+	}
+
+	/**
 	 * Test that registering a block without a name fails.
 	 */
 	public function test_register_block_type_requires_name() {
@@ -228,12 +459,19 @@ class Test_Blocks extends BaseTestCase {
 	 * Test a full block type registration.
 	 */
 	public function test_register_block_type_registers_block() {
-		$block = $this->register_block(
-			array(
-				'name'  => 'basic-block',
-				'title' => 'Basic Block',
-			)
-		);
+		$wp_version            = $GLOBALS['wp_version'];
+		$GLOBALS['wp_version'] = '7.0'; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- The defaults change on WordPress 7.1.
+
+		try {
+			$block = $this->register_block(
+				array(
+					'name'  => 'basic-block',
+					'title' => 'Basic Block',
+				)
+			);
+		} finally {
+			$GLOBALS['wp_version'] = $wp_version; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the real version.
+		}
 
 		$this->assertIsArray( $block );
 		$this->assertSame( 'acf/basic-block', $block['name'] );
@@ -258,6 +496,85 @@ class Test_Blocks extends BaseTestCase {
 		$this->assertInstanceOf( WP_Block_Type::class, $wp_block_type );
 		$this->assertSame( 'acf_render_block_callback', $wp_block_type->render_callback );
 		$this->assertSame( 'acf_render_block_callback', $block['render_callback'] );
+	}
+
+	/**
+	 * Test that PHP-registered blocks default to version 3 on WordPress 7.1+,
+	 * and that an explicit version is kept.
+	 */
+	public function test_register_block_type_defaults_to_v3_on_wp_7_1() {
+		$wp_version            = $GLOBALS['wp_version'];
+		$GLOBALS['wp_version'] = '7.1'; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Simulates WordPress 7.1.
+
+		try {
+			$default  = $this->register_block( array( 'name' => 'wp71-default' ) );
+			$explicit = $this->register_block(
+				array(
+					'name'              => 'wp71-explicit',
+					'acf_block_version' => 2,
+				)
+			);
+		} finally {
+			$GLOBALS['wp_version'] = $wp_version; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the real version.
+		}
+
+		$this->assertSame( 3, $default['acf_block_version'] );
+		$this->assertSame( 2, $explicit['acf_block_version'] );
+	}
+
+	/**
+	 * Test that the default block version filter receives the registration source.
+	 */
+	public function test_default_block_version_filter_receives_source() {
+		$sources  = array();
+		$callback = function ( $version, $settings, $source ) use ( &$sources ) {
+			$sources[] = $source;
+			return $version;
+		};
+		add_filter( 'acf/blocks/default_block_version', $callback, 10, 3 );
+
+		$this->register_block( array( 'name' => 'source-php' ) );
+		$this->block_names[] = 'acf/source-json';
+		acf_handle_json_block_registration(
+			array(),
+			array(
+				'name' => 'acf/source-json',
+				'file' => '/tmp/scf-test-json/block.json',
+				'acf'  => array( 'mode' => 'preview' ),
+			)
+		);
+
+		remove_filter( 'acf/blocks/default_block_version', $callback, 10 );
+
+		$this->assertSame( array( 'php', 'json' ), $sources );
+	}
+
+	/**
+	 * Test that block.json blocks default to version 3 on WordPress 7.1+,
+	 * and that renderPreview is mapped to render_preview.
+	 */
+	public function test_handle_json_block_registration_wp_7_1_default_and_render_preview() {
+		$this->block_names[] = 'acf/json-wp71';
+
+		$wp_version            = $GLOBALS['wp_version'];
+		$GLOBALS['wp_version'] = '7.1'; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Simulates WordPress 7.1.
+
+		try {
+			$settings = acf_handle_json_block_registration(
+				array(),
+				array(
+					'name' => 'acf/json-wp71',
+					'file' => '/tmp/scf-test-json/block.json',
+					'acf'  => array( 'renderPreview' => false ),
+				)
+			);
+		} finally {
+			$GLOBALS['wp_version'] = $wp_version; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the real version.
+		}
+
+		$this->assertSame( 3, $settings['acf_block_version'] );
+		$this->assertFalse( $settings['render_preview'] );
+		$this->assertArrayNotHasKey( 'renderPreview', $settings );
 	}
 
 	/**
@@ -1054,6 +1371,82 @@ class Test_Blocks extends BaseTestCase {
 	}
 
 	/**
+	 * Test that unclosed block comments don't stop block parsing or empty the content.
+	 */
+	public function test_parse_save_blocks_with_unclosed_block_comments() {
+		$this->register_block(
+			array(
+				'name'  => 'save-block',
+				'title' => 'Save Block',
+			)
+		);
+
+		$content = addslashes( '<!-- wp:acf/save-block {"name":"acf/other"} /-->' . str_repeat( '<!-- wp:a {"' . str_repeat( 'x', 80 ) . '"} ', 200 ) . '<p></p>' );
+		$limit   = ini_get( 'pcre.backtrack_limit' );
+
+		// phpcs:disable WordPress.PHP.IniSet.Risky -- Lowers the PCRE backtrack limit for this test only.
+		try {
+			ini_set( 'pcre.backtrack_limit', '5000' );
+			$parsed = acf_parse_save_blocks( $content );
+
+			ini_set( 'pcre.backtrack_limit', '1' );
+			$failed = acf_parse_save_blocks( $content );
+		} finally {
+			ini_set( 'pcre.backtrack_limit', $limit );
+		}
+		// phpcs:enable
+
+		$this->assertSame( str_replace( 'acf/other', 'acf/save-block', $content ), $parsed );
+		$this->assertSame( $content, $failed );
+	}
+
+	/**
+	 * Test that kses keeps bare ampersands in block data.
+	 */
+	public function test_kses_keeps_ampersands_in_block_data() {
+		$this->register_block(
+			array(
+				'name'  => 'kses-block',
+				'title' => 'Kses Block',
+			)
+		);
+
+		$content = '<!-- wp:acf/kses-block {"name":"acf/kses-block","data":{"url":"https://example.com/?a=1\u0026section=y"}} /-->';
+
+		$this->assertSame(
+			'<!-- wp:acf/kses-block {"name":"acf/kses-block","data":{"url":"https://example.com/?a=1\u0026amp;section=y"}} /-->',
+			wp_kses_post( $content )
+		);
+	}
+
+	/**
+	 * Test that unclosed block comments don't stop kses from keeping ampersands.
+	 */
+	public function test_kses_keeps_ampersands_with_unclosed_block_comments() {
+		$this->register_block(
+			array(
+				'name'  => 'kses-block',
+				'title' => 'Kses Block',
+			)
+		);
+
+		$block    = '<!-- wp:acf/kses-block {"name":"acf/kses-block","data":{"url":"https://example.com/?a=1\u0026section=y"}} /-->';
+		$unclosed = str_repeat( '<!-- wp:a {"' . str_repeat( 'x', 80 ) . '"} ', 200 ) . '<p></p>';
+		$limit    = ini_get( 'pcre.backtrack_limit' );
+
+		// phpcs:disable WordPress.PHP.IniSet.Risky -- Lowers the PCRE backtrack limit for this test only.
+		try {
+			ini_set( 'pcre.backtrack_limit', '5000' );
+			$normalized = acf_pre_kses_normalize_block_data( $block . $unclosed );
+		} finally {
+			ini_set( 'pcre.backtrack_limit', $limit );
+		}
+		// phpcs:enable
+
+		$this->assertSame( str_replace( '\u0026section', '\u0026amp;section', $block ) . $unclosed, $normalized );
+	}
+
+	/**
 	 * Test save handling and meta value collection for use_post_meta blocks.
 	 */
 	public function test_parse_save_blocks_use_post_meta_collects_values() {
@@ -1062,6 +1455,29 @@ class Test_Blocks extends BaseTestCase {
 				'name'          => 'meta-block',
 				'title'         => 'Meta Block',
 				'use_post_meta' => true,
+			)
+		);
+
+		acf_add_local_field_group(
+			array(
+				'key'      => 'group_meta_block',
+				'title'    => 'Meta Block fields',
+				'fields'   => array(
+					array(
+						'key'  => 'field_meta_text',
+						'name' => 'meta_text',
+						'type' => 'text',
+					),
+				),
+				'location' => array(
+					array(
+						array(
+							'param'    => 'block',
+							'operator' => '==',
+							'value'    => 'acf/meta-block',
+						),
+					),
+				),
 			)
 		);
 
@@ -1084,6 +1500,156 @@ class Test_Blocks extends BaseTestCase {
 		// Empty/non-block content short-circuits.
 		$this->assertSame( array(), acf_get_block_meta_values_to_save( '' ) );
 		$this->assertSame( array(), acf_get_block_meta_values_to_save( 'plain text' ) );
+
+		acf_remove_local_field_group( 'group_meta_block' );
+	}
+
+	/**
+	 * Registers a block that saves its fields to post meta, with one text field located on it.
+	 */
+	private function register_saved_meta_block() {
+		$this->register_block(
+			array(
+				'name'          => 'saved-meta-block',
+				'title'         => 'Saved Meta Block',
+				'use_post_meta' => true,
+			)
+		);
+		acf_add_local_field_group(
+			array(
+				'key'      => 'group_saved_meta_block',
+				'title'    => 'Saved Meta Block fields',
+				'fields'   => array(
+					array(
+						'key'  => 'field_saved_meta_text',
+						'name' => 'saved_meta_text',
+						'type' => 'text',
+					),
+				),
+				'location' => array(
+					array(
+						array(
+							'param'    => 'block',
+							'operator' => '==',
+							'value'    => 'acf/saved-meta-block',
+						),
+					),
+				),
+			)
+		);
+		$this->track_group( 'group_saved_meta_block', array( 'field_saved_meta_text' ) );
+	}
+
+	/**
+	 * Inserts or updates a post with a saved-meta-block whose data sets the text field.
+	 *
+	 * @param array $postarr The post data, without the content.
+	 * @return integer The post ID.
+	 */
+	private function save_post_with_saved_meta_block( $postarr ) {
+		// WorDBless stores the slashed post data, which acf_save_block_meta_values() can't parse.
+		add_filter( 'wp_insert_post_data', 'wp_unslash', 9 );
+
+		try {
+			$postarr['post_content'] = '<!-- wp:acf/saved-meta-block {"id":"block_saved_meta","name":"acf/saved-meta-block","data":{"saved_meta_text":"Saved value"}} /-->';
+
+			return wp_insert_post( wp_slash( $postarr ) );
+		} finally {
+			remove_filter( 'wp_insert_post_data', 'wp_unslash', 9 );
+		}
+	}
+
+	/**
+	 * Post meta blocks save their values when post content is saved from a trusted context, such as cron with no user.
+	 */
+	public function test_save_block_meta_values_from_a_trusted_context() {
+		$this->register_saved_meta_block();
+
+		wp_set_current_user( 0 );
+		add_filter( 'wp_doing_cron', '__return_true' );
+
+		try {
+			$post_id = $this->save_post_with_saved_meta_block(
+				array(
+					'post_title'  => 'Block meta post',
+					'post_status' => 'publish',
+				)
+			);
+
+			$this->assertSame( 'Saved value', get_post_meta( $post_id, 'saved_meta_text', true ) );
+		} finally {
+			remove_filter( 'wp_doing_cron', '__return_true' );
+		}
+	}
+
+	/**
+	 * Provides saves after which the user who made them can no longer edit the post.
+	 *
+	 * @return array
+	 */
+	public function block_meta_save_losing_permission_provider() {
+		return array(
+			'publishing an own draft'    => array( true ),
+			'inserting a published post' => array( false ),
+		);
+	}
+
+	/**
+	 * Post meta blocks save their values when the save itself takes away the user's permission to
+	 * edit the post, as for a role that can publish but not edit published posts.
+	 *
+	 * @dataProvider block_meta_save_losing_permission_provider
+	 *
+	 * @param boolean $update Whether the user publishes an existing draft or inserts a published post.
+	 */
+	public function test_save_block_meta_values_when_the_save_removes_edit_permission( $update ) {
+		$this->register_saved_meta_block();
+
+		add_role(
+			'block_meta_publisher',
+			'Block Meta Publisher',
+			array(
+				'read'          => true,
+				'edit_posts'    => true,
+				'publish_posts' => true,
+			)
+		);
+
+		$user_id = wp_insert_user(
+			array(
+				'user_login' => 'block-meta-publisher-' . ( $update ? 'update' : 'insert' ),
+				'user_pass'  => 'password',
+				'role'       => 'block_meta_publisher',
+			)
+		);
+		wp_set_current_user( $user_id );
+
+		try {
+			$postarr = array(
+				'post_title'  => 'Published by a publisher',
+				'post_status' => 'publish',
+				'post_author' => $user_id,
+			);
+
+			if ( $update ) {
+				$postarr['ID'] = wp_insert_post(
+					array(
+						'post_title'  => 'Draft by a publisher',
+						'post_status' => 'draft',
+						'post_author' => $user_id,
+					)
+				);
+				$this->assertTrue( current_user_can( 'edit_post', $postarr['ID'] ) );
+			}
+
+			$post_id = $this->save_post_with_saved_meta_block( $postarr );
+
+			$this->assertFalse( current_user_can( 'edit_post', $post_id ) );
+			$this->assertSame( 'Saved value', get_post_meta( $post_id, 'saved_meta_text', true ) );
+		} finally {
+			wp_set_current_user( 0 );
+			remove_role( 'block_meta_publisher' );
+		}
 	}
 
 	/**
@@ -1153,5 +1719,86 @@ class Test_Blocks extends BaseTestCase {
 			'use_post_meta' => true,
 		);
 		$this->assertSame( $existing, acf_add_block_meta_values( $existing, $post_id ) );
+	}
+
+	/**
+	 * Test that use_post_meta blocks do not load the values of a password-protected
+	 * post for a visitor who hasn't entered the password but still do for an editor.
+	 */
+	public function test_add_block_meta_values_hides_password_protected_post_meta() {
+		$this->register_block(
+			array(
+				'name'          => 'meta-protected-block',
+				'title'         => 'Meta Protected Block',
+				'use_post_meta' => true,
+			)
+		);
+		acf_add_local_field_group(
+			array(
+				'key'      => 'group_blocks_meta_protected',
+				'title'    => 'Meta Protected',
+				'fields'   => array(
+					array(
+						'key'   => 'field_blocks_meta_protected_text',
+						'name'  => 'meta_protected_text',
+						'label' => 'Text',
+						'type'  => 'text',
+					),
+				),
+				'location' => array(
+					array(
+						array(
+							'param'    => 'block',
+							'operator' => '==',
+							'value'    => 'acf/meta-protected-block',
+						),
+					),
+				),
+			)
+		);
+		$this->track_group( 'group_blocks_meta_protected', array( 'field_blocks_meta_protected_text' ) );
+
+		$post_id = wp_insert_post(
+			array(
+				'post_type'     => 'post',
+				'post_title'    => 'Meta Protected Test',
+				'post_status'   => 'publish',
+				'post_password' => 'block-secret',
+			)
+		);
+		update_post_meta( $post_id, 'meta_protected_text', 'Locked Value' );
+		update_post_meta( $post_id, '_meta_protected_text', 'field_blocks_meta_protected_text' );
+
+		$block = array(
+			'id'            => 'block_metaprotected',
+			'name'          => 'acf/meta-protected-block',
+			'data'          => array(),
+			'use_post_meta' => true,
+		);
+
+		// A logged-out visitor who hasn't entered the password gets no values.
+		wp_set_current_user( 0 );
+		$this->assertSame( $block, acf_add_block_meta_values( $block, $post_id ) );
+		$this->assertFalse( (bool) acf_get_data( 'block_metaprotected_loaded_meta_values' ) );
+
+		// Once the password has been entered the values load as usual.
+		add_filter( 'post_password_required', '__return_false' );
+		$unlocked = acf_add_block_meta_values( $block, $post_id );
+		remove_filter( 'post_password_required', '__return_false' );
+		$this->assertSame( 'Locked Value', $unlocked['data']['meta_protected_text'] );
+
+		// A user who can edit the post (i.e. in the block editor) gets the values too.
+		acf_get_store( 'values' )->reset();
+		$editor_id = wp_insert_user(
+			array(
+				'user_login' => 'meta_protected_editor',
+				'user_pass'  => wp_generate_password(),
+				'role'       => 'editor',
+			)
+		);
+		wp_set_current_user( $editor_id );
+		$for_editor = acf_add_block_meta_values( $block, $post_id );
+		wp_set_current_user( 0 );
+		$this->assertSame( 'Locked Value', $for_editor['data']['meta_protected_text'] );
 	}
 }

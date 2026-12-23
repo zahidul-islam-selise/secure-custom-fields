@@ -21,12 +21,6 @@ This file tracks code elements that need documentation.
 - `acf/prepare_field`
 - `acf/prepare_field`
 
-## Datastore/REST_Save.php
-
-### Hooks
-
-- `acf/prepare_field`
-
 ## abilities/class-scf-field-abilities.php
 
 ### Hooks
@@ -37,6 +31,7 @@ This file tracks code elements that need documentation.
 
 ### Hooks
 
+- `acf/bidirectional/can_update_target`
 - `acf/bidirectional/supported_field_types_for_post`
 - `acf/bidirectional/supported_target_field_types`
 
@@ -76,6 +71,7 @@ This file tracks code elements that need documentation.
 ### Hooks
 
 - `acf/input/form_data`
+- `acf/is_trusted_save_context`
 - `acf/save_post`
 
 ## acf-helper-functions.php
@@ -174,6 +170,8 @@ This file tracks code elements that need documentation.
 ### Hooks
 
 - `acf/input/meta_box_priority`
+- `acf/options_page/allowed_field_keys`
+- `acf/options_page/allowed_field_keys`
 
 ## admin/post-types/admin-field-group.php
 
@@ -331,15 +329,26 @@ This file tracks code elements that need documentation.
 - `acf/connect_attachment_to_post`
 - `acf/current_user_can_edit_in_context`
 - `acf/current_user_can_edit_post`
+- `acf/fields/relational/hide_unreadable_posts`
+- `acf/fields/relational/unreadable_post_statuses`
 - `acf/filesize`
+- `acf/get_image_mime_types`
 - `acf/get_image_sizes`
 - `acf/get_post_id_info`
 - `acf/get_post_stati`
 - `acf/get_post_types`
+- `acf/is_image_field`
+- `acf/is_image_field`
 - `acf/load_attachment`
 - `acf/pre_load_attachment`
 - `acf/pre_load_post_id`
+- `acf/settings/allowed_db_settings`
+- `acf/upload/generate_previews`
+- `acf/user_can_read_post`
 - `acf/validate_attachment`
+- `acf/validate_is_image_attachment`
+- `acf/validate_is_image_attachment/error_message`
+- `acf/validate_is_image_attachment/vector_mime_types`
 - `acf/validate_post_id`
 - `acf/validate_setting`
 - `acf/verify_ajax`
@@ -361,6 +370,7 @@ This file tracks code elements that need documentation.
 
 - `acf/admin/prevent_escaped_html_notice`
 - `acf/ajax/shortcode_capability`
+- `acf/bindings/allow_user_data`
 - `acf/prevent_access_to_unknown_fields`
 - `acf/removed_unsafe_html`
 - `acf/removed_unsafe_html`
@@ -396,13 +406,21 @@ This file tracks code elements that need documentation.
 - `acf/input/admin_print_footer_scripts`
 - `acf/input/admin_print_scripts`
 
+## blocks-auto-inline-editing.php
+
+### Hooks
+
+- `acf/blocks/auto_inline_editing/field_return_type_supports_auto_inline_editing`
+
 ## blocks.php
 
 ### Hooks
 
+- `acf/blocks/allow_dangerous_preview_scripts`
 - `acf/blocks/default_block_version`
 - `acf/blocks/default_block_version`
 - `acf/blocks/default_expanded_editor_button_text`
+- `acf/blocks/default_placeholder_button_text`
 - `acf/blocks/fields_needing_wide_popover`
 - `acf/blocks/fields_to_open_in_expanded_editor`
 - `acf/blocks/no_fields_assigned_message`
@@ -410,6 +428,7 @@ This file tracks code elements that need documentation.
 - `acf/blocks/pre_block_template_render`
 - `acf/blocks/prevent_edit_forms_on_rest_endpoints`
 - `acf/blocks/render_capability`
+- `acf/blocks/show_legacy_block_version_notice`
 - `acf/blocks/template_not_found_message`
 - `acf/blocks/top_toolbar_fields`
 - `acf/blocks/top_toolbar_fields`
@@ -434,12 +453,6 @@ This file tracks code elements that need documentation.
 
 - `acf/field_group/disable_field_settings_tabs`
 - `acf/field_group/enable_field_browser`
-
-## datastore.php
-
-### Hooks
-
-- `acf/settings/enable_datastore`
 
 ## fields.php
 
@@ -516,6 +529,7 @@ This file tracks code elements that need documentation.
 
 ### Hooks
 
+- `acf/fields/allow_append_choices`
 - `acf/fields/max_appended_choices`
 
 ## fields/class-acf-field-relationship.php
@@ -529,6 +543,7 @@ This file tracks code elements that need documentation.
 
 ### Hooks
 
+- `acf/fields/allow_append_choices`
 - `acf/fields/max_appended_choices`
 - `acf/fields/select/query`
 
@@ -674,6 +689,7 @@ This file tracks code elements that need documentation.
 
 ### Hooks
 
+- `acf/rest/expose_reference_target`
 - `acf/rest/format_value_for_rest`
 - `acf/rest/get_field_links`
 - `acf/rest/get_field_schema`
@@ -706,6 +722,25 @@ This file tracks code elements that need documentation.
 
 - `acf/revisions/skip_legacy_metabox_handling`
 - `acf/revisions/skip_legacy_metabox_handling`
+
+## scf-deprecated.php
+
+### Hooks
+
+- `scf/bidirectional/allow_target`
+- `scf/upload/generate_previews`
+
+## src/Settings_Page/Settings_Page.php
+
+Settings page tabs, sections and fields. The "Features" tab is removed when `acf/settings/show_settings` returns false.
+
+### Hooks
+
+- `acf/fields/google_map/api`
+- `acf/settings/show_settings`
+- `acf/settings_page/general/{$section}/fields`
+- `acf/settings_page/general/sections`
+- `acf/settings_page/tabs`
 
 ## upgrades.php
 

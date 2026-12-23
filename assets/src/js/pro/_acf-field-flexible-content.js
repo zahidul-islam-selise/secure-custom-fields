@@ -106,7 +106,7 @@
 					// badge
 					$a.append(
 						'<span class="badge" title="' +
-							title +
+							acf.escAttr( title ) +
 							'">' +
 							required +
 							'</span>'
@@ -580,9 +580,10 @@
 			this.maybeDisableAddLayout();
 		},
 		onClickRenameLayout: function ( event, layout ) {
-			const currentName = layout
-				.find( '.acf-fc-layout-custom-label:first' )
-				.val();
+			// The hidden input holds the escaped name.
+			const currentName = acf.strUnescape(
+				layout.find( '.acf-fc-layout-custom-label:first' ).val()
+			);
 			const popupOptions = {
 				context: this,
 				title: acf.__( 'Rename Layout' ),
@@ -614,7 +615,7 @@
 			const titleElement = layout.find( '.acf-fc-layout-title:first' );
 
 			// Update the visible title
-			titleElement.html( acf.escHtml( newName ) );
+			titleElement.text( newName );
 
 			if ( newName.length ) {
 				// Mark as renamed with custom label

@@ -139,7 +139,7 @@ if ( ! class_exists( 'acf_form_taxonomy' ) ) :
 				// loop
 				foreach ( $field_groups as $field_group ) {
 						$fields = acf_get_fields( $field_group );
-						acf_render_fields( $fields, $post_id, 'div', 'field' );
+						acf_render_fields( $fields, $post_id, 'div', 'field', array( 'render_id' => $post_id . '/' . $taxonomy ) );
 				}
 
 				// wrap
@@ -299,6 +299,7 @@ if ( ! class_exists( 'acf_form_taxonomy' ) ) :
 		 * @type    function
 		 * @date    8/10/13
 		 * @since   ACF 5.0.0
+		 * @since   SCF 6.9.10 Term edits require permission to edit the term.
 		 *
 		 * @param   $post_id (int)
 		 * @return  $post_id (int)
@@ -308,10 +309,26 @@ if ( ! class_exists( 'acf_form_taxonomy' ) ) :
 			// vars
 			$post_id = 'term_' . $term_id;
 
+			// edit_term fires on every wp_update_term() call. Checked before the nonce, which is single-use, so a
+			// refused save does not use it up for the save that follows in the same request.
+			if ( current_action() === 'edit_term' && ! current_user_can( 'edit_term', $term_id ) ) {
+				return $term_id;
+			}
+
 			// verify and remove nonce
 			if ( ! acf_verify_nonce( 'taxonomy' ) ) {
 				return $term_id;
 			}
+
+			// Only accept fields rendered for this term (or the taxonomy's Add form), or from field groups located on the taxonomy.
+			acf_restrict_save_input(
+				array(
+					'context'    => 'taxonomy',
+					'post_id'    => $post_id,
+					'render_ids' => array( current_action() === 'create_term' ? 'term_0/' . $taxonomy : $post_id ),
+					'screen'     => array( 'taxonomy' => $taxonomy ),
+				)
+			);
 
 			// validate and show errors
 			acf_validate_save_post( true );

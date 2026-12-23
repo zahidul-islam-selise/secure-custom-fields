@@ -43,6 +43,13 @@ function acf_esc_attrs( $attrs ) {
 	// Loop over attrs and validate data types.
 	foreach ( $attrs as $k => $v ) {
 
+		// Skip invalid attribute names, based on the rule WP_HTML_Tag_Processor uses.
+		// esc_attr() leaves spaces and "=" alone, which would let a name break out into extra attributes.
+		// The "u" flag also rejects invalid UTF-8, which esc_attr() would turn into an empty name.
+		if ( ! preg_match( '~^[^ "\'>&</=\x00-\x1F\x7F]+$~u', (string) $k ) ) {
+			continue;
+		}
+
 		// String (but don't trim value).
 		if ( is_string( $v ) && ( $k !== 'value' ) ) {
 			$v = trim( $v );
@@ -56,8 +63,11 @@ function acf_esc_attrs( $attrs ) {
 			$v = json_encode( $v );
 		}
 
+		// esc_attr() doesn't encode entities already in the text, so the browser would submit "&lt;" back as "<".
+		$v = 'value' === $k ? esc_textarea( (string) $v ) : esc_attr( $v );
+
 		// Generate HTML.
-		$html .= sprintf( ' %s="%s"', esc_attr( $k ), esc_attr( $v ) );
+		$html .= sprintf( ' %s="%s"', esc_attr( $k ), $v );
 	}
 
 	// Return trimmed.
@@ -81,7 +91,7 @@ function acf_esc_html( $string = '' ) {
 		return false;
 	}
 
-	return wp_kses( (string) $string, 'acf' );
+	return wp_kses( acf_normalize_kses_ampersands( (string) $string ), 'acf' );
 }
 
 /**
@@ -182,9 +192,6 @@ function acf_get_text_input( $attrs = array() ) {
 			'type' => 'text',
 		)
 	);
-	if ( isset( $attrs['value'] ) && is_string( $attrs['value'] ) ) {
-		$attrs['value'] = htmlspecialchars( $attrs['value'] );
-	}
 	return sprintf( '<input %s/>', acf_esc_attrs( $attrs ) );
 }
 
@@ -201,6 +208,19 @@ function acf_get_text_input( $attrs = array() ) {
  */
 function acf_file_input( $attrs = array() ) {
 	echo acf_get_file_input( $attrs ); //phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped by input generation function.
+}
+
+/**
+ * Returns the nonce action of a basic uploader file input, bound to the object it is rendered for.
+ *
+ * @since ACF 6.8.11
+ *
+ * @param string $render_id The render ID of the object, as from acf_get_current_render_id().
+ * @param string $field_key The field key.
+ * @return string
+ */
+function acf_get_file_uploader_nonce_action( $render_id, $field_key ) {
+	return 'acf/file_uploader_nonce/' . $render_id . '/' . $field_key;
 }
 
 /**
@@ -238,7 +258,7 @@ function acf_get_file_input( $attrs = array() ) {
 	if ( '' !== $field_key ) {
 		$nonce_attrs = array(
 			'name'  => 'acf[' . $field_key . '_file_nonce]',
-			'value' => wp_create_nonce( 'acf/file_uploader_nonce/' . $field_key ),
+			'value' => wp_create_nonce( acf_get_file_uploader_nonce_action( acf_get_current_render_id(), $field_key ) ),
 		);
 		$nonce_field = sprintf(
 			'<input type="hidden" %s />',

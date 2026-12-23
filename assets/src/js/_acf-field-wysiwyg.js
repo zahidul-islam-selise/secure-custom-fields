@@ -56,8 +56,24 @@
 				field: this,
 			};
 
+			// Only start the editor SCF rendered for this field. Markup in values and posts can imitate a field, but kses strips this attribute.
+			// A field left open can also hold a real editor further down the page, so the editor must be the field's only one, and its own.
+			if (
+				$wrap.length !== 1 ||
+				! $wrap.is( '[scf-editor]' ) ||
+				! $wrap.closest( '.acf-field' ).is( this.$el )
+			) {
+				return;
+			}
+
 			// generate new id
 			var oldId = $textarea.attr( 'id' );
+
+			// The id comes from the page, and destructive mode string-replaces it across the field's HTML, so only rename plain ids.
+			if ( typeof oldId !== 'string' || ! /^[\w-]+$/.test( oldId ) ) {
+				return;
+			}
+
 			var newId = acf.uniqueId( 'acf-editor-' );
 
 			// Backup textarea data.

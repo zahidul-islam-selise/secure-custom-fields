@@ -509,6 +509,39 @@ class Test_Validation extends BaseTestCase {
 		$this->assertFalse( acf_get_validation_errors(), 'No errors should be recorded' );
 	}
 
+	/**
+	 * Test a repeater sub-field addressed by name (as update_row() accepts it) is validated.
+	 */
+	public function test_repeater_sub_field_by_name_adds_nested_error() {
+		$field = acf_get_field( 'field_validation_repeater' );
+
+		$value = array(
+			'row-0' => array( 'validation_rep_sub' => '' ),
+		);
+
+		acf_validate_value( $value, $field, 'acf[field_validation_repeater]' );
+
+		$error = acf_get_validation_error( 'acf[field_validation_repeater][row-0][validation_rep_sub]' );
+		$this->assertIsArray( $error, 'A sub-field posted under its name should be validated like one posted under its key' );
+		$this->assertSame( 'Repeater Sub Text value is required', $error['message'], 'Should use the sub-field label in the message' );
+	}
+
+	/**
+	 * Test a repeater row whose key contains "_deleted" is still validated; update_row() saves it.
+	 */
+	public function test_repeater_deleted_row_key_is_validated() {
+		$field = acf_get_field( 'field_validation_repeater' );
+
+		$value = array(
+			'row-0_deleted' => array( 'field_validation_rep_sub' => '' ),
+		);
+
+		acf_validate_value( $value, $field, 'acf[field_validation_repeater]' );
+
+		$error = acf_get_validation_error( 'acf[field_validation_repeater][row-0_deleted][field_validation_rep_sub]' );
+		$this->assertIsArray( $error, 'A row key is not a deletion marker; its sub-fields should be validated' );
+	}
+
 	// =========================================================================
 	// Group field nested validation.
 	// =========================================================================
@@ -540,6 +573,21 @@ class Test_Validation extends BaseTestCase {
 		$this->assertFalse( acf_get_validation_errors(), 'No errors should be recorded' );
 	}
 
+	/**
+	 * Test a group sub-field addressed by name (as update_value() accepts it) is validated.
+	 */
+	public function test_group_sub_field_by_name_adds_nested_error() {
+		$field = acf_get_field( 'field_validation_group' );
+
+		$value = array( 'validation_group_sub' => '' );
+
+		acf_validate_value( $value, $field, 'acf[field_validation_group]' );
+
+		$error = acf_get_validation_error( 'acf[field_validation_group][validation_group_sub]' );
+		$this->assertIsArray( $error, 'A sub-field posted under its name should be validated like one posted under its key' );
+		$this->assertSame( 'Group Sub Text value is required', $error['message'], 'Should use the sub-field label in the message' );
+	}
+
 	// =========================================================================
 	// acf_validate_save_post() with simulated $_POST data.
 	// =========================================================================
@@ -565,6 +613,82 @@ class Test_Validation extends BaseTestCase {
 		$error = acf_get_validation_error( 'acf[field_validation_req_text]' );
 		$this->assertIsArray( $error, 'Error should use the form input name prefix' );
 		$this->assertSame( 'Required Text value is required', $error['message'], 'Should use the required message' );
+	}
+
+	/**
+	 * Test that adding an `acf_ui_options_page` argument to a request does not
+	 * skip field validation.
+	 *
+	 * @dataProvider data_ui_options_page_request_locations
+	 *
+	 * @param string $location Where the argument is sent: 'get' or 'post'.
+	 */
+	public function test_validate_save_post_ui_options_page_arg_does_not_skip_validation( $location ) {
+		$_POST['acf'] = array(
+			'field_validation_req_text' => '',
+		);
+
+		if ( 'get' === $location ) {
+			$_GET['acf_ui_options_page']     = '1';
+			$_REQUEST['acf_ui_options_page'] = '1';
+		} else {
+			$_POST['acf_ui_options_page']    = '1';
+			$_REQUEST['acf_ui_options_page'] = '1';
+		}
+
+		$valid = acf_validate_save_post();
+		unset( $_GET['acf_ui_options_page'] );
+
+		$this->assertFalse( $valid, 'Field validation should still run' );
+		$this->assertIsArray( acf_get_validation_error( 'acf[field_validation_req_text]' ) );
+	}
+
+	/**
+	 * Request locations for the `acf_ui_options_page` argument.
+	 *
+	 * @return array
+	 */
+	public function data_ui_options_page_request_locations() {
+		return array(
+			'query string' => array( 'get' ),
+			'post body'    => array( 'post' ),
+		);
+	}
+
+	/**
+	 * Test that field values are still validated alongside a real options page
+	 * AJAX validation request from an administrator.
+	 */
+	public function test_validate_save_post_validates_fields_in_ui_options_page_ajax() {
+		$admin_id = wp_insert_user(
+			array(
+				'user_login' => 'validation_admin_' . uniqid(),
+				'user_pass'  => 'password',
+				'role'       => 'administrator',
+			)
+		);
+		wp_set_current_user( $admin_id );
+		set_current_screen( 'edit-post' );
+		add_filter( 'wp_doing_ajax', '__return_true' );
+
+		$options_page                    = array(
+			'page_title' => 'Options',
+			'menu_slug'  => 'scf-validation-options',
+		);
+		$_POST['acf_ui_options_page']    = $options_page;
+		$_REQUEST['acf_ui_options_page'] = $options_page;
+		$_POST['acf']                    = array(
+			'field_validation_req_text' => '',
+		);
+
+		$valid = acf_validate_save_post();
+
+		remove_filter( 'wp_doing_ajax', '__return_true' );
+		$GLOBALS['current_screen'] = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Resetting globals in tests.
+		wp_set_current_user( 0 );
+
+		$this->assertFalse( $valid );
+		$this->assertIsArray( acf_get_validation_error( 'acf[field_validation_req_text]' ) );
 	}
 
 	/**
@@ -694,5 +818,48 @@ class Test_Validation extends BaseTestCase {
 		$this->expectExceptionMessage( 'Validation failed' );
 
 		acf_validate_save_post( true );
+	}
+
+	/**
+	 * Only users with the SCF capability may validate post type, taxonomy and options page settings.
+	 */
+	public function test_internal_post_type_validation_requires_capability() {
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- Simulated validation request.
+		$_POST    = array(
+			'_acf_screen'   => 'post_type',
+			'post_type'     => 'acf-post-type',
+			'acf_post_type' => array(
+				'post_type' => 'page',
+				'labels'    => array(
+					'name'          => 'Pages',
+					'singular_name' => 'Page',
+				),
+			),
+		);
+		$_REQUEST = $_POST;
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+
+		$errors = array();
+		foreach ( array( 'editor', 'administrator' ) as $role ) {
+			wp_set_current_user(
+				wp_insert_user(
+					array(
+						'user_login' => 'internal-type-' . $role,
+						'user_pass'  => 'password',
+						'role'       => $role,
+					)
+				)
+			);
+			acf_reset_validation_errors();
+			acf()->validation->acf_validate_save_post();
+			$errors[ $role ] = acf_get_validation_errors();
+		}
+		wp_set_current_user( 0 );
+		acf_reset_validation_errors();
+		$_POST    = array();
+		$_REQUEST = array();
+
+		$this->assertEmpty( $errors['editor'] );
+		$this->assertNotEmpty( $errors['administrator'] );
 	}
 }
